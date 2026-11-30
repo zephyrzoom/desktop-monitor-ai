@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -43,6 +43,10 @@ pub fn parse_custom_headers(raw: &str) -> Vec<(String, String)> {
 
 /// 构造 Bearer 鉴权 + 自定义请求头，/chat/completions 与 /models 共用。
 ///
+/// 默认带上 `Accept: application/json` 与 `User-Agent`：不少网关（含企业内网
+/// 代理）在缺 UA 或浏览器化偏好时直接返回 HTML 错误页甚至 400，导致真正原因
+/// 被埋在网页里；显式声明只要 JSON，能让服务端把错误也按 JSON 回。
+///
 /// 自定义请求头在每次请求时实时读取配置，保存设置后无需重启即可生效。
 fn request_headers(api_key: &str, custom_headers: &str) -> Result<HeaderMap, String> {
     let api_key = api_key.trim();
@@ -56,6 +60,8 @@ fn request_headers(api_key: &str, custom_headers: &str) -> Result<HeaderMap, Str
         HeaderValue::from_str(&format!("Bearer {api_key}"))
             .map_err(|e| format!("API Key 非法: {e}"))?,
     );
+    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+    headers.insert(USER_AGENT, HeaderValue::from_static("DesktopMonitor"));
     for (key, value) in parse_custom_headers(custom_headers) {
         match (
             HeaderName::from_bytes(key.as_bytes()),
@@ -140,6 +146,72 @@ fn extract_models(text: &str) -> Vec<String> {
     names
 }
 
+/// 响应体看起来是网页而不是接口数据。
+///
+/// 网关/反向代理的 4xx/5xx 常直接吐一个 HTML 错误页（状态码还可能是 400），
+/// 这类响应不能当 JSON 解析，错误提示也要换一种说法。
+fn looks_like_html(text: &str) -> bool {
+    let head: String = text.trim_start().chars().take(200).collect();
+    let head = head.to_ascii_lowercase();
+    head.starts_with("<!doctype")
+        || head.starts_with("<html")
+        || (head.starts_with('<') && head.contains('>'))
+}
+
+/// 把 HTML 错误页压成一行可读文本：跳过 script/style、去掉标签、还原常见实体。
+///
+/// 网关把原因写在网页里时，直接截断原始 HTML 只会让用户看到一堆标签，
+/// 抽成可见文字才能把真正的 `Detail` 之类的字段露出来。
+fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            rest = "";
+            break;
+        };
+        let tag = after[1..end].trim().to_ascii_lowercase();
+        rest = &after[end + 1..];
+        let name = tag.split_whitespace().next().unwrap_or_default();
+        // 脚本与样式的内容不是给用户看的，整段跳过
+        if name == "script" || name == "style" {
+            let close = format!("</{name}");
+            if let Some(pos) = rest.to_ascii_lowercase().find(&close) {
+                rest = &rest[pos..];
+            }
+        }
+    }
+    out.push_str(rest);
+
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 从任意错误响应体里取一段适合展示给用户的说明。
+///
+/// 依次尝试：JSON 里的 `error.message` / `message` → HTML 抽文字 → 原文截断。
+fn error_detail(text: &str, limit: usize) -> String {
+    if let Some(message) = api_error_message(text) {
+        return message;
+    }
+    let cleaned = if looks_like_html(text) {
+        html_to_text(text)
+    } else {
+        text.trim().to_string()
+    };
+    truncate(cleaned.trim(), limit)
+}
+
 /// 拉取 OpenAI 兼容接口的可用模型，供设置页下拉选择。
 ///
 /// 失败时返回可直接展示给用户的中文原因；不支持该接口的服务仍可手动填写模型名。
@@ -166,18 +238,41 @@ pub async fn list_models(
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        let reason = match status.as_u16() {
-            401 | 403 => "API Key 无效或无权访问模型列表".to_string(),
-            404 => "该服务不提供 /models 接口".to_string(),
-            429 => "请求过于频繁，请稍后再试".to_string(),
-            code => format!("HTTP {code} - {}", truncate(&text, 200)),
+        let code = status.as_u16();
+        let html = looks_like_html(&text);
+        let detail = error_detail(&text, 300);
+        let headline = match code {
+            401 | 403 => "API Key 无效或无权访问模型列表",
+            404 => "该服务不提供 /models 接口",
+            405 => "该服务不接受 GET /models",
+            429 => "请求过于频繁，请稍后再试",
+            // 400 且返回网页：多半是 Base URL 指到了网站页面或网关的网页路由
+            _ if html => "该地址返回的是网页而不是接口数据，Base URL 可能填成了网站首页或网关页面",
+            _ => "",
         };
-        logger::warn(format!("获取模型列表失败: {reason}"));
+        let reason = match (headline.is_empty(), detail.is_empty()) {
+            (true, true) => format!("HTTP {code}"),
+            (true, false) => format!("HTTP {code} - {detail}"),
+            (false, true) => headline.to_string(),
+            (false, false) => format!("{headline}：{detail}"),
+        };
+        // 日志里留一份更完整的现场，方便排查到底哪一步被网关拦下
+        logger::warn(format!(
+            "获取模型列表失败（HTTP {code} GET {url}）: {}",
+            truncate(&error_detail(&text, 800), 800)
+        ));
         return Err(reason);
     }
 
     let models = extract_models(&text);
     if models.is_empty() {
+        // 200 也可能是网页（例如网关登录页），此时不能只说「没返回模型」
+        if looks_like_html(&text) {
+            return Err(format!(
+                "模型列表接口返回的是网页而不是数据：{}",
+                truncate(&html_to_text(&text), 200)
+            ));
+        }
         return Err("接口未返回可用的模型列表".to_string());
     }
     Ok(models)
@@ -271,7 +366,7 @@ fn http_failure_message(status: u16, text: &str) -> String {
         500..=599 => "服务端返回错误",
         _ => "接口返回错误",
     };
-    let detail = api_error_message(text).unwrap_or_else(|| truncate(text.trim(), 160));
+    let detail = error_detail(text, 200);
     if detail.is_empty() {
         format!("{prefix}（HTTP {status}）")
     } else {
@@ -558,6 +653,36 @@ mod tests {
     }
 
     #[test]
+    fn html_error_pages_become_readable_text() {
+        let page = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">\
+<title>AICoding - Detail</title><style>body{color:#333}</style></head>\
+<body><h1>AICoding</h1><p>API: /api/v3/models</p><p>Method: GET</p>\
+<script>console.log(1)</script><p>Detail: 该接口需要 POST</p></body></html>";
+        assert!(looks_like_html(page));
+        let text = html_to_text(page);
+        assert!(text.contains("AICoding"));
+        assert!(text.contains("API: /api/v3/models"));
+        assert!(text.contains("Detail: 该接口需要 POST"));
+        // 标签、样式与脚本内容都不该漏到提示里
+        assert!(!text.contains('<'));
+        assert!(!text.contains("color:#333"));
+        assert!(!text.contains("console.log"));
+    }
+
+    #[test]
+    fn error_detail_prefers_json_and_falls_back_to_html() {
+        // JSON 错误优先取 message
+        assert_eq!(
+            error_detail(r#"{"error":{"message":"model not found"}}"#, 200),
+            "model not found"
+        );
+        // HTML 错误页抽成一行，而不是把原始标签塞给用户
+        let detail = error_detail("<html><body><p>Unauthorized</p></body></html>", 200);
+        assert_eq!(detail, "Unauthorized");
+        assert!(!looks_like_html(r#"{"error":{"message":"x"}}"#));
+    }
+
+    #[test]
     fn chat_url_matches_real_analysis_request() {
         assert_eq!(
             chat_url(" https://host/v1/ ").unwrap(),
@@ -706,6 +831,36 @@ mod tests {
         });
 
         (format!("http://127.0.0.1:{port}/v1"), rx)
+    }
+
+    #[tokio::test]
+    async fn list_models_reports_html_error_page_readably() {
+        // 网关把错误写成网页（HTTP 400 + HTML）时，提示里应是网页文字，而不是原始标签
+        let (base, _rx) = mock_server(vec![(
+            400,
+            "<!DOCTYPE html><html lang=\"en\"><head><title>AICoding - Detail</title></head>\
+<body><h1>AICoding</h1><p>API: /api/v3/models</p><p>Method: GET</p>\
+<p>Detail: 该接口需要 POST</p></body></html>",
+        )]);
+
+        let err = list_models("test-key", &base, "").await.unwrap_err();
+        assert!(err.contains("Base URL"), "应提示 Base URL 可能填错: {err}");
+        assert!(
+            err.contains("该接口需要 POST"),
+            "应带上网关给出的原因: {err}"
+        );
+        assert!(!err.contains('<'), "不该把 HTML 标签塞给用户: {err}");
+    }
+
+    #[tokio::test]
+    async fn list_models_parses_openai_response() {
+        let (base, _rx) = mock_server(vec![(
+            200,
+            r#"{"object":"list","data":[{"id":"gpt-4o"},{"id":"gpt-4o-mini"}]}"#,
+        )]);
+
+        let models = list_models("test-key", &base, "").await.unwrap();
+        assert_eq!(models, ["gpt-4o", "gpt-4o-mini"]);
     }
 
     #[tokio::test]

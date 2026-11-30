@@ -430,6 +430,8 @@ export function Settings(): React.JSX.Element {
             <div className="field-hint-row">
               <span
                 className={`field-hint${modelsError && !modelsLoading ? ' field-hint-error' : ''}`}
+                // 网关的报错可能很长，正文里只留摘要，完整原因挂到 title 上
+                title={modelsError || undefined}
               >
                 {modelHint}
               </span>
