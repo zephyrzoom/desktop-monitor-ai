@@ -282,7 +282,7 @@ pub async fn list_models(
             429 => Err("请求过于频繁，请稍后再试".to_string()),
             // 返回网页（网关错误页/请求详情页）或明确没有该路由：服务端没实现 /models
             _ if html || code == 404 || code == 405 => Ok(ModelCatalog::unsupported(format!(
-                "该服务没有提供模型列表接口（HTTP {code}），可直接手动填写模型名"
+                "该服务没有提供模型列表接口（GET {url} 返回 HTTP {code}），可直接手动填写模型名"
             ))),
             _ => Err(format!(
                 "接口返回错误（HTTP {code}）：{}",
@@ -299,9 +299,9 @@ pub async fn list_models(
                 "模型列表返回网页: {}",
                 truncate(&html_to_text(&text), 800)
             ));
-            return Ok(ModelCatalog::unsupported(
-                "模型列表接口返回的是网页而不是接口数据，可直接手动填写模型名",
-            ));
+            return Ok(ModelCatalog::unsupported(format!(
+                "模型列表接口返回的是网页而不是接口数据（GET {url}），可直接手动填写模型名"
+            )));
         }
         return Err("接口未返回可用的模型列表".to_string());
     }
