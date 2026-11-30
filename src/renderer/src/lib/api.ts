@@ -45,6 +45,18 @@ export interface ModelValidation {
   httpStatus: number | null
 }
 
+/**
+ * 模型列表查询结果。
+ *
+ * `supported = false` 表示服务端没有实现 `GET /models`（多见于企业网关、
+ * 代码助手代理），属于能力缺失而非配置错误，前端按「手动填写」处理即可。
+ */
+export interface ModelCatalog {
+  models: string[]
+  supported: boolean
+  message: string
+}
+
 export interface RerunResult {
   status: string
   total: number
@@ -138,7 +150,8 @@ export const api = {
   setConfig: (key: string, value: unknown) => invoke<unknown>('config_set', { key, value }),
   getActiveBackend: () => invoke<string>('storage_active_backend'),
   /** 拉取 OpenAI 兼容 /models 接口的可用模型；参数缺省时读已保存的配置 */
-  listModels: (query?: ModelQuery) => invoke<string[]>('analysis_list_models', query ?? {}),
+  listModels: (query?: ModelQuery) =>
+    invoke<ModelCatalog>('analysis_list_models', query ?? {}),
   /** 真实调用一次对话接口，验证当前选择的模型能否正常使用 */
   validateModel: (query: ModelValidationQuery) =>
     invoke<ModelValidation>('analysis_validate_model', query),

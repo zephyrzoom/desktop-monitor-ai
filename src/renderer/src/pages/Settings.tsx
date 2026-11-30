@@ -94,6 +94,8 @@ export function Settings(): React.JSX.Element {
   const [models, setModels] = useState<string[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState('')
+  /** 服务端没有 /models 时的说明：不是配置错误，按提示手动填模型名 */
+  const [modelsNotice, setModelsNotice] = useState('')
   const [manualModel, setManualModel] = useState(false)
   const modelsRequestId = useRef(0)
   const lastModelQuery = useRef('')
@@ -130,6 +132,7 @@ export function Settings(): React.JSX.Element {
     if (!query.apiKey.trim() || !query.baseUrl.trim()) {
       lastModelQuery.current = signature
       setModels([])
+      setModelsNotice('')
       setModelsError('请先填写 API Key 和 Base URL')
       return
     }
@@ -138,12 +141,18 @@ export function Settings(): React.JSX.Element {
     const requestId = ++modelsRequestId.current
     setModelsLoading(true)
     setModelsError('')
+    setModelsNotice('')
     try {
-      const list = await window.api.listModels(query)
+      const catalog = await window.api.listModels(query)
       // 慢请求返回时表单可能已改，丢弃过期结果
       if (requestId !== modelsRequestId.current) return
-      setModels(list)
-      if (list.length === 0) setModelsError('接口未返回可用的模型列表')
+      setModels(catalog.models)
+      if (!catalog.supported) {
+        // 服务端没有模型列表接口：提示手动填写，不当作失败
+        setModelsNotice(catalog.message || '该服务没有提供模型列表接口，可手动填写模型名')
+      } else if (catalog.models.length === 0) {
+        setModelsError('接口未返回可用的模型列表')
+      }
     } catch (err) {
       if (requestId !== modelsRequestId.current) return
       setModels([])
@@ -301,9 +310,11 @@ export function Settings(): React.JSX.Element {
     ? '正在获取可用模型…'
     : modelsError
       ? `${modelsError}，也可手动填写模型名`
-      : models.length > 0
-        ? `已获取 ${models.length} 个可用模型`
-        : '填写 API Key 与 Base URL 后自动获取可用模型，也可手动填写'
+      : modelsNotice
+        ? modelsNotice
+        : models.length > 0
+          ? `已获取 ${models.length} 个可用模型`
+          : '填写 API Key 与 Base URL 后自动获取可用模型，也可手动填写'
 
   const scheduleDateMode = config.analysis.scheduleDateMode ?? 'auto'
   const monitoringAllDay = config.monitoring.monitoringAllDay ?? true
@@ -431,7 +442,7 @@ export function Settings(): React.JSX.Element {
               <span
                 className={`field-hint${modelsError && !modelsLoading ? ' field-hint-error' : ''}`}
                 // 网关的报错可能很长，正文里只留摘要，完整原因挂到 title 上
-                title={modelsError || undefined}
+                title={modelsError || modelsNotice || undefined}
               >
                 {modelHint}
               </span>

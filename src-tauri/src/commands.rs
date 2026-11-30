@@ -228,13 +228,16 @@ pub async fn summary_trigger(
 ///
 /// 参数缺省时读已保存配置；设置页会传入表单里尚未保存的 API Key / Base URL，
 /// 这样用户填完就能直接试，不必先点保存。
+///
+/// 返回 `ModelCatalog`：服务端没有 /models 时以 `supported = false` 正常返回，
+/// 前端按「手动填写模型名」处理；鉴权与网络问题才走 Err。
 #[tauri::command]
 pub async fn analysis_list_models(
     runtime: State<'_, Arc<Runtime>>,
     api_key: Option<String>,
     base_url: Option<String>,
     custom_headers: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<analyzer::llm::ModelCatalog, String> {
     let saved = runtime.config.analysis();
     let key = api_key.unwrap_or(saved.api_key);
     let base = base_url.unwrap_or(saved.base_url);

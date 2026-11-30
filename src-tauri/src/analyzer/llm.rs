@@ -212,6 +212,38 @@ fn error_detail(text: &str, limit: usize) -> String {
     truncate(cleaned.trim(), limit)
 }
 
+/// 模型列表查询结果。
+///
+/// 不少企业网关 / 代码助手代理只实现了对话接口，没有 `GET /models`，
+/// 回的还是 HTML 页面。这属于「服务没这个能力」，不是配置写错；
+/// 用 `supported = false` 把它和鉴权失败、网络错误区分开，
+/// 前端就可以只提示「手动填写模型名」，而不是弹一条红色报错。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalog {
+    pub models: Vec<String>,
+    pub supported: bool,
+    pub message: String,
+}
+
+impl ModelCatalog {
+    fn ok(models: Vec<String>) -> Self {
+        Self {
+            models,
+            supported: true,
+            message: String::new(),
+        }
+    }
+
+    fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            models: Vec::new(),
+            supported: false,
+            message: message.into(),
+        }
+    }
+}
+
 /// 拉取 OpenAI 兼容接口的可用模型，供设置页下拉选择。
 ///
 /// 失败时返回可直接展示给用户的中文原因；不支持该接口的服务仍可手动填写模型名。
@@ -219,7 +251,7 @@ pub async fn list_models(
     api_key: &str,
     base_url: &str,
     custom_headers: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<ModelCatalog, String> {
     let headers = request_headers(api_key, custom_headers)?;
     let url = models_url(base_url)?;
 
@@ -240,42 +272,40 @@ pub async fn list_models(
     if !status.is_success() {
         let code = status.as_u16();
         let html = looks_like_html(&text);
-        let detail = error_detail(&text, 300);
-        let headline = match code {
-            401 | 403 => "API Key 无效或无权访问模型列表",
-            404 => "该服务不提供 /models 接口",
-            405 => "该服务不接受 GET /models",
-            429 => "请求过于频繁，请稍后再试",
-            // 400 且返回网页：多半是 Base URL 指到了网站页面或网关的网页路由
-            _ if html => "该地址返回的是网页而不是接口数据，Base URL 可能填成了网站首页或网关页面",
-            _ => "",
-        };
-        let reason = match (headline.is_empty(), detail.is_empty()) {
-            (true, true) => format!("HTTP {code}"),
-            (true, false) => format!("HTTP {code} - {detail}"),
-            (false, true) => headline.to_string(),
-            (false, false) => format!("{headline}：{detail}"),
-        };
         // 日志里留一份更完整的现场，方便排查到底哪一步被网关拦下
         logger::warn(format!(
             "获取模型列表失败（HTTP {code} GET {url}）: {}",
             truncate(&error_detail(&text, 800), 800)
         ));
-        return Err(reason);
+        return match code {
+            401 | 403 => Err("API Key 无效或无权访问模型列表".to_string()),
+            429 => Err("请求过于频繁，请稍后再试".to_string()),
+            // 返回网页（网关错误页/请求详情页）或明确没有该路由：服务端没实现 /models
+            _ if html || code == 404 || code == 405 => Ok(ModelCatalog::unsupported(format!(
+                "该服务没有提供模型列表接口（HTTP {code}），可直接手动填写模型名"
+            ))),
+            _ => Err(format!(
+                "接口返回错误（HTTP {code}）：{}",
+                error_detail(&text, 200)
+            )),
+        };
     }
 
     let models = extract_models(&text);
     if models.is_empty() {
         // 200 也可能是网页（例如网关登录页），此时不能只说「没返回模型」
         if looks_like_html(&text) {
-            return Err(format!(
-                "模型列表接口返回的是网页而不是数据：{}",
-                truncate(&html_to_text(&text), 200)
+            logger::warn(format!(
+                "模型列表返回网页: {}",
+                truncate(&html_to_text(&text), 800)
+            ));
+            return Ok(ModelCatalog::unsupported(
+                "模型列表接口返回的是网页而不是接口数据，可直接手动填写模型名",
             ));
         }
         return Err("接口未返回可用的模型列表".to_string());
     }
-    Ok(models)
+    Ok(ModelCatalog::ok(models))
 }
 
 /// 模型可用性验证结果。验证失败属于「预期内的结果」，不用 Err 抛出，
@@ -834,22 +864,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_models_reports_html_error_page_readably() {
-        // 网关把错误写成网页（HTTP 400 + HTML）时，提示里应是网页文字，而不是原始标签
+    async fn list_models_marks_gateway_html_page_as_unsupported() {
+        // 网关把错误写成网页（HTTP 400 + HTML）时，不算失败：
+        // 服务端就是没有 /models，前端按「手动填写模型名」处理
         let (base, _rx) = mock_server(vec![(
             400,
             "<!DOCTYPE html><html lang=\"en\"><head><title>AICoding - Detail</title></head>\
 <body><h1>AICoding</h1><p>API: /api/v3/models</p><p>Method: GET</p>\
-<p>Detail: 该接口需要 POST</p></body></html>",
+<p>Detail: 该接口未注册</p></body></html>",
         )]);
 
-        let err = list_models("test-key", &base, "").await.unwrap_err();
-        assert!(err.contains("Base URL"), "应提示 Base URL 可能填错: {err}");
-        assert!(
-            err.contains("该接口需要 POST"),
-            "应带上网关给出的原因: {err}"
-        );
-        assert!(!err.contains('<'), "不该把 HTML 标签塞给用户: {err}");
+        let catalog = list_models("test-key", &base, "").await.unwrap();
+        assert!(!catalog.supported, "网页响应应视为不提供模型列表");
+        assert!(catalog.models.is_empty());
+        assert!(catalog.message.contains("手动填写"), "{}", catalog.message);
+        // 提示里不该出现 HTML 标签，也不该把网关的请求详情原样倒出来
+        assert!(!catalog.message.contains('<'));
+        assert!(!catalog.message.contains("Method: GET"));
+    }
+
+    #[tokio::test]
+    async fn list_models_keeps_auth_failure_as_error() {
+        let (base, _rx) = mock_server(vec![(
+            401,
+            r#"{"error":{"message":"Incorrect API key provided"}}"#,
+        )]);
+
+        assert!(list_models("bad-key", &base, "").await.is_err());
     }
 
     #[tokio::test]
@@ -859,8 +900,9 @@ mod tests {
             r#"{"object":"list","data":[{"id":"gpt-4o"},{"id":"gpt-4o-mini"}]}"#,
         )]);
 
-        let models = list_models("test-key", &base, "").await.unwrap();
-        assert_eq!(models, ["gpt-4o", "gpt-4o-mini"]);
+        let catalog = list_models("test-key", &base, "").await.unwrap();
+        assert!(catalog.supported);
+        assert_eq!(catalog.models, ["gpt-4o", "gpt-4o-mini"]);
     }
 
     #[tokio::test]
