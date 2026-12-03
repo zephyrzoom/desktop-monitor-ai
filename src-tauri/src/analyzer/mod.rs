@@ -386,6 +386,16 @@ async fn update_task_memories(
         return;
     };
 
+    if updates.is_empty() {
+        return;
+    }
+
+    // 重算同一天日报时先清掉该日的投入明细，避免累计时长被重复叠加。
+    // 放在解析成功之后执行：LLM 失败或返回空时不清理，宁可留旧值也不丢数据。
+    if let Err(err) = rt.db.clear_task_memory_days(date) {
+        logger::error(format!("清理任务记忆明细失败：{err}"));
+    }
+
     let last_time = work_items
         .last()
         .map(|item| {
@@ -424,7 +434,7 @@ async fn update_task_memories(
         match action {
             "continue" => {
                 if let Some(id) = update.get("memory_id").and_then(|v| v.as_i64()) {
-                    if let Err(err) = rt.db.update_task_memory(id, date, &last_time, duration) {
+                    if let Err(err) = rt.db.record_task_memory_day(id, date, &last_time, duration) {
                         logger::error(format!("更新任务记忆失败：{err}"));
                     } else {
                         logger::info(format!("[DailyAnalyzer] 更新任务记忆 #{id}: {summary}"));
@@ -433,13 +443,22 @@ async fn update_task_memories(
             }
             "new" => {
                 if !summary.is_empty() {
-                    if let Err(err) = rt
+                    match rt
                         .db
                         .insert_task_memory(summary, category, &apps, date, &last_time, duration)
                     {
-                        logger::error(format!("新增任务记忆失败：{err}"));
-                    } else {
-                        logger::info(format!("[DailyAnalyzer] 新增任务记忆: {summary}"));
+                        Ok(id) => {
+                            if let Err(err) =
+                                rt.db.record_task_memory_day(id, date, &last_time, duration)
+                            {
+                                logger::error(format!("写入任务记忆明细失败：{err}"));
+                            } else {
+                                logger::info(format!(
+                                    "[DailyAnalyzer] 新增任务记忆 #{id}: {summary}"
+                                ));
+                            }
+                        }
+                        Err(err) => logger::error(format!("新增任务记忆失败：{err}")),
                     }
                 }
             }
@@ -447,8 +466,13 @@ async fn update_task_memories(
         }
     }
 
-    let days = rt.config.analysis().task_memory_days;
-    let _ = rt.db.expire_stale_task_memories(days);
+    // 只在分析「最近一天」的日报时清理过期记忆：补算历史日期若用历史基准清理，
+    // 会把当前仍活跃的记忆误标为已完成。
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    if date >= add_days(&today, -1).as_str() {
+        let days = rt.config.analysis().task_memory_days;
+        let _ = rt.db.expire_stale_task_memories(date, days);
+    }
 }
 
 async fn generate_overall_summary(
@@ -518,7 +542,7 @@ pub async fn analyze_daily(
         config.gap_threshold_minutes,
         config.max_screenshots_per_batch,
     );
-    let memories = rt.db.active_task_memories(config.task_memory_days)?;
+    let memories = rt.db.active_task_memories(date, config.task_memory_days)?;
 
     logger::info(format!(
         "[DailyAnalyzer] 开始分析 {date}，共 {} 张截图，分为 {} 批，模型: {}，活跃任务记忆: {} 条",

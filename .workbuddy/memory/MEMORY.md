@@ -28,6 +28,12 @@
   `strftime('%H:%M', timestamp,'localtime')`；Rust 用 `analyzer::parse_db_timestamp()`；
   前端日期用 `lib/date.ts` 的 `localDateString()`，**禁止** `toISOString().split('T')[0]`。
 - 新增按日期过滤的查询时，别忘了 `'localtime'`，否则会有「凌晨记录归到前一天」的问题。
+- 任务记忆（`task_memory`）的活跃窗口以**被分析日期**为基准，不用 `now`：
+  `active_task_memories(date, days)`、`expire_stale_task_memories(date, days)`，
+  窗口含上界 `<= date`；补算历史日期时不调用过期清理。
+- 每日投入写在 `task_memory_day`（PK: memory_id + date），
+  `cumulative_duration_ms` / `last_active_date` 由明细派生，
+  **不要**再对累计字段做 `+` 加法（重算会翻倍）。
 
 ## 版本号约定（2026-10-30 确立）
 

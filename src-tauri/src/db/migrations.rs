@@ -63,6 +63,19 @@ const MIGRATIONS: &[&str] = &[
   )"#,
     "CREATE INDEX IF NOT EXISTS idx_task_memory_status ON task_memory(status)",
     "CREATE INDEX IF NOT EXISTS idx_task_memory_date ON task_memory(last_active_date)",
+    r#"CREATE TABLE IF NOT EXISTS task_memory_day (
+    task_memory_id   INTEGER NOT NULL,
+    date             TEXT    NOT NULL,
+    last_active_time TEXT    NOT NULL,
+    duration_ms      INTEGER NOT NULL DEFAULT 0,
+    updated_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now')),
+    PRIMARY KEY (task_memory_id, date)
+  )"#,
+    "CREATE INDEX IF NOT EXISTS idx_task_memory_day_date ON task_memory_day(date)",
+    r#"DELETE FROM task_memory WHERE id NOT IN (
+         SELECT MIN(id) FROM task_memory GROUP BY task_summary, last_active_date
+       )"#,
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_memory_summary_date ON task_memory(task_summary, last_active_date)",
 ];
 
 pub fn run(conn: &Connection) -> rusqlite::Result<()> {

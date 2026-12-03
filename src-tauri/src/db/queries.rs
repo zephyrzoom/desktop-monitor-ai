@@ -373,6 +373,7 @@ impl Database {
 
     // ---------------- task memory ----------------
 
+    /// 写入任务记忆；同一 (task_summary, last_active_date) 已存在时覆盖，保证重算幂等。
     pub fn insert_task_memory(
         &self,
         task_summary: &str,
@@ -386,7 +387,13 @@ impl Database {
         conn.execute(
             "INSERT INTO task_memory
                 (task_summary, category, app_cluster, last_active_date, last_active_time, cumulative_duration_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(task_summary, last_active_date) DO UPDATE SET
+                 category = excluded.category,
+                 app_cluster = excluded.app_cluster,
+                 last_active_time = excluded.last_active_time,
+                 status = 'active',
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')",
             params![
                 task_summary,
                 category,
@@ -397,61 +404,147 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(conn.last_insert_rowid())
+
+        conn.query_row(
+            "SELECT id FROM task_memory WHERE task_summary = ?1 AND last_active_date = ?2",
+            params![task_summary, last_active_date],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
     }
 
-    pub fn active_task_memories(&self, days: i64) -> Result<Vec<TaskMemory>, String> {
-        let conn = self.conn();
+    /// 取相对被分析日期 `date` 的活跃任务记忆：`date` 前 `days` 天到 `date` 当天。
+    ///
+    /// 基准取被分析日期而非 `now`，否则补算历史日报时拿到的是与当天无关的记忆；
+    /// 上界 `<= date` 保证不会把「未来」才活跃的记忆当成历史上下文注入。
+    pub fn active_task_memories(&self, date: &str, days: i64) -> Result<Vec<TaskMemory>, String> {
         collect(
-            &conn,
+            &self.conn(),
             "SELECT * FROM task_memory
-             WHERE status = 'active' AND last_active_date >= date('now', '-' || ?1 || ' days', 'localtime')
+             WHERE status = 'active'
+               AND last_active_date >= date(?2, '-' || ?1 || ' days')
+               AND last_active_date <= ?2
              ORDER BY last_active_date DESC, last_active_time DESC",
-            &[&days],
+            &[
+                &days as &dyn rusqlite::ToSql,
+                &date as &dyn rusqlite::ToSql,
+            ],
             map_task_memory,
         )
     }
 
-    pub fn update_task_memory(
+    /// 记录某任务在某一天的投入时长，并按明细重算累计时长与最后活跃时间。
+    ///
+    /// 按 (id, date) 覆盖写入，同一天重复分析不会把时长累加多次。
+    pub fn record_task_memory_day(
         &self,
         id: i64,
-        last_active_date: &str,
+        date: &str,
         last_active_time: &str,
-        additional_duration_ms: i64,
+        duration_ms: i64,
     ) -> Result<(), String> {
+        let conn = self.conn();
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_memory WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if exists == 0 {
+            return Err(format!("任务记忆 #{id} 不存在"));
+        }
+
+        conn.execute(
+            "INSERT INTO task_memory_day (task_memory_id, date, last_active_time, duration_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(task_memory_id, date) DO UPDATE SET
+                 last_active_time = excluded.last_active_time,
+                 duration_ms = excluded.duration_ms,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')",
+            params![id, date, last_active_time, duration_ms],
+        )
+        .map_err(|e| e.to_string())?;
+
+        self.refresh_task_memory_totals(id)
+    }
+
+    /// 用按天明细重算累计时长与最后活跃日期/时间。
+    ///
+    /// 最后活跃日取 `MAX(date)`，补算历史日期不会把一条仍在延续的记忆「改老」。
+    fn refresh_task_memory_totals(&self, id: i64) -> Result<(), String> {
         let conn = self.conn();
         conn.execute(
             "UPDATE task_memory
-             SET last_active_date = ?2,
-                 last_active_time = ?3,
-                 cumulative_duration_ms = cumulative_duration_ms + ?4,
-                 updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')
-             WHERE id = ?1",
-            params![
-                id,
-                last_active_date,
-                last_active_time,
-                additional_duration_ms
-            ],
+                SET cumulative_duration_ms = (
+                        SELECT COALESCE(SUM(duration_ms), 0)
+                          FROM task_memory_day WHERE task_memory_id = ?1
+                    ),
+                    last_active_date = (
+                        SELECT MAX(date) FROM task_memory_day WHERE task_memory_id = ?1
+                    ),
+                    last_active_time = (
+                        SELECT last_active_time FROM task_memory_day
+                         WHERE task_memory_id = ?1
+                         ORDER BY date DESC, last_active_time DESC LIMIT 1
+                    ),
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')
+              WHERE id = ?1",
+            params![id],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    pub fn expire_stale_task_memories(&self, days: i64) -> Result<usize, String> {
+    /// 清掉某一天的投入明细（重算该日日报前调用），并重算仍有明细的记忆累计值。
+    ///
+    /// 只重算「还剩明细」的记忆，避免把没有明细的历史数据清零。
+    pub fn clear_task_memory_days(&self, date: &str) -> Result<usize, String> {
+        let conn = self.conn();
+        let removed = conn
+            .execute("DELETE FROM task_memory_day WHERE date = ?1", params![date])
+            .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE task_memory
+                SET cumulative_duration_ms = (
+                        SELECT SUM(d.duration_ms) FROM task_memory_day d
+                         WHERE d.task_memory_id = task_memory.id
+                    ),
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')
+              WHERE id IN (SELECT task_memory_id FROM task_memory_day)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(removed)
+    }
+
+    /// 把早于「`date` 前 `days` 天」的活跃记忆标记为已完成。
+    ///
+    /// 基准同样取被分析日期；补算历史日报时调用方应跳过本方法，
+    /// 否则会以历史视角改写全局状态，误杀当前仍活跃的记忆。
+    pub fn expire_stale_task_memories(&self, date: &str, days: i64) -> Result<usize, String> {
         let conn = self.conn();
         conn.execute(
             "UPDATE task_memory
              SET status = 'completed',
                  updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')
-             WHERE status = 'active' AND last_active_date < date('now', '-' || ?1 || ' days', 'localtime')",
-            params![days],
+             WHERE status = 'active'
+               AND last_active_date < date(?2, '-' || ?1 || ' days')",
+            params![days, date],
         )
         .map_err(|e| e.to_string())
     }
 
     pub fn delete_task_memories_before_date(&self, date: &str) -> Result<usize, String> {
         let conn = self.conn();
+        conn.execute(
+            "DELETE FROM task_memory_day
+              WHERE task_memory_id IN (SELECT id FROM task_memory WHERE last_active_date < ?1)",
+            params![date],
+        )
+        .map_err(|e| e.to_string())?;
         conn.execute(
             "DELETE FROM task_memory WHERE last_active_date < ?1",
             params![date],
