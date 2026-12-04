@@ -47,11 +47,21 @@ cargo build -p dm-app --release     # 发布构建
 数据目录与旧版共用 `~/Library/Application Support/desktop-monitor`，
 `config.json` 与 `monitor.db` 格式不变，可以直接切换版本使用。
 
+### 托盘与后台运行
+
+菜单栏图标提供：显示 / 隐藏主窗口、开始或暂停监控、分析今天、打开数据目录、退出。
+
+关闭窗口只是收起界面，进程与采集继续运行；再从菜单栏「显示主窗口」即可打开
+（窗口被销毁后是重新创建，数据会从数据库重新加载）。Linux 之外的平台也显式
+设置了 `QuitMode::Explicit`，不会因为关掉最后一个窗口而退出。
+
+调试构建里可以用 `DM_SELFTEST_CLOSE=1` 自动走一遍「关窗 → 重开」，用于回归验证。
+
 ### 与 Tauri 版的差异
 
-- 界面用 GPUI 原生绘制，关闭窗口只隐藏应用，后台采集继续运行
+- 界面用 GPUI 原生绘制，没有 WebView 与前端构建链
 - 事件从 Tauri `emit` 改为进程内 `broadcast` 通道，界面按需刷新
-- 托盘菜单与开机自启尚未迁移（后续补）
+- 托盘用 `tray-icon`（Tauri 团队维护），命令在 App 级处理，窗口关掉后仍然可用
 
 ---
 

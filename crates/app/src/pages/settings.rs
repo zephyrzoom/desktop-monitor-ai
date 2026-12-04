@@ -281,7 +281,7 @@ impl DesktopMonitorApp {
                         false,
                         cx.listener(|this, _, _, cx| {
                             let path = this.settings.data_dir.clone();
-                            open_path(&path);
+                            crate::util::open_path(&path);
                             this.toast(components::Tone::Info, "已打开数据目录".into(), cx);
                         }),
                     )),
@@ -573,21 +573,6 @@ impl DesktopMonitorApp {
 
         cx.notify();
     }
-}
-
-fn open_path(path: &str) {
-    if path.is_empty() {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    let command = "open";
-    #[cfg(target_os = "windows")]
-    let command = "explorer";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let command = "xdg-open";
-
-    let _ = std::fs::create_dir_all(path);
-    let _ = std::process::Command::new(command).arg(path).spawn();
 }
 
 fn _unused(_: SharedString, _: crate::theme::Theme) {

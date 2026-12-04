@@ -65,3 +65,19 @@ pub fn shift_date(date: &str, days: i64) -> String {
         None => local_today(),
     }
 }
+
+/// 用系统文件管理器打开目录（不存在则先创建）。
+pub fn open_path(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let command = "open";
+    #[cfg(target_os = "windows")]
+    let command = "explorer";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let command = "xdg-open";
+
+    let _ = std::fs::create_dir_all(path);
+    let _ = std::process::Command::new(command).arg(path).spawn();
+}
