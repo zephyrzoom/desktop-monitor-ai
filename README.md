@@ -55,6 +55,9 @@ cargo build -p dm-app --release     # 发布构建
 （窗口被销毁后是重新创建，数据会从数据库重新加载）。Linux 之外的平台也显式
 设置了 `QuitMode::Explicit`，不会因为关掉最后一个窗口而退出。
 
+单实例：重复启动的第二个进程只做一次 IPC 握手请求旧实例显示窗口，随即退出
+（不碰数据库、不写日志），已验证 20ms 内退出。实现见 `crates/app/src/single_instance.rs`。
+
 调试构建里可以用 `DM_SELFTEST_CLOSE=1` 自动走一遍「关窗 → 重开」，用于回归验证。
 
 ### 与 Tauri 版的差异

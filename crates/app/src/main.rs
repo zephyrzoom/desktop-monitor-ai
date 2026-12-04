@@ -7,6 +7,7 @@ mod autostart;
 mod components;
 mod icons;
 mod pages;
+mod single_instance;
 mod text_input;
 mod theme;
 mod tray;
@@ -34,6 +35,17 @@ where
 }
 
 fn main() {
+    // 单实例判断放在最前面：第二个进程连数据库和日志都不该碰
+    let data_dir = dm_core::paths::resolve_data_dir();
+    let instance = match single_instance::claim(&data_dir) {
+        single_instance::Claim::AlreadyRunning => {
+            // 已经通知旧实例显示窗口，当前进程直接退出
+            return;
+        }
+        single_instance::Claim::Primary(receiver) => Some(receiver),
+        single_instance::Claim::Unavailable => None,
+    };
+
     let core = match dm_core::AppCore::init() {
         Ok(core) => Arc::new(core),
         Err(err) => {
@@ -123,6 +135,18 @@ fn main() {
 
         open_main_window(cx, app_core.clone());
 
+        // 第二个实例启动时发来的「显示窗口」请求
+        if let Some(mut receiver) = instance {
+            let core = app_core.clone();
+            cx.spawn(async move |cx| {
+                while receiver.recv().await.is_some() {
+                    let core = core.clone();
+                    let _ = cx.update(|cx| open_main_window(cx, core));
+                }
+            })
+            .detach();
+        }
+
         #[cfg(debug_assertions)]
         spawn_self_test(cx, app_core.clone());
     });
@@ -143,18 +167,30 @@ fn spawn_self_test(cx: &mut App, core: Arc<dm_core::AppCore>) {
         return;
     }
 
+    let reopen = std::env::var_os("DM_SELFTEST_REOPEN").is_some();
+
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(std::time::Duration::from_secs(2))
             .await;
         let _ = cx.update(|cx| close_main_window(cx));
-        eprintln!("[selftest] {} 已关闭主窗口", chrono::Local::now().format("%H:%M:%S%.3f"));
+        eprintln!(
+            "[selftest] {} 已关闭主窗口",
+            chrono::Local::now().format("%H:%M:%S%.3f")
+        );
+
+        if !reopen {
+            return;
+        }
 
         cx.background_executor()
             .timer(std::time::Duration::from_secs(3))
             .await;
         let _ = cx.update(|cx| open_main_window(cx, core.clone()));
-        eprintln!("[selftest] {} 已重新打开主窗口", chrono::Local::now().format("%H:%M:%S%.3f"));
+        eprintln!(
+            "[selftest] {} 已重新打开主窗口",
+            chrono::Local::now().format("%H:%M:%S%.3f")
+        );
     })
     .detach();
 }
