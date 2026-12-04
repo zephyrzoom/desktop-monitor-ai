@@ -80,6 +80,8 @@ pub fn build_daily_analysis_prompt(
         format!("\n应用切换序列（按时间顺序）:\n{lines}\n")
     };
 
+    // 批次分析只需「这是什么任务、和哪些应用相关」，最后活跃时间留给任务记忆更新阶段，
+    // 避免同一段文本在几十个批次里重复注入。
     let task_memory_text = if task_memories.is_empty() {
         String::new()
     } else {
@@ -87,17 +89,15 @@ pub fn build_daily_analysis_prompt(
             .iter()
             .map(|memory| {
                 format!(
-                    "- [{}] {}（关联应用: {}，最后活跃: {} {}）",
+                    "- [{}] {}（关联应用: {}）",
                     memory.category,
                     memory.task_summary,
-                    memory_apps(memory),
-                    memory.last_active_date,
-                    memory.last_active_time
+                    memory_apps(memory)
                 )
             })
             .collect::<Vec<_>>()
             .join("\n");
-        format!("\n用户近期的活跃任务（可能与当前工作相关）:\n{lines}\n")
+        format!("\n用户近期的活跃任务（若与当前截图内容相似，请沿用同一任务的说法）:\n{lines}\n")
     };
 
     let app_usage_block = if app_usage_text.is_empty() {

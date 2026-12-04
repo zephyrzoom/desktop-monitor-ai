@@ -396,15 +396,14 @@ async fn update_task_memories(
         logger::error(format!("清理任务记忆明细失败：{err}"));
     }
 
+    // 取所有工作项里最晚的结束时间：consolidation 之后顺序不保证，不能用 last()。
     let last_time = work_items
-        .last()
-        .map(|item| {
-            item.time_range
-                .split('-')
-                .nth(1)
-                .unwrap_or("23:59")
-                .to_string()
-        })
+        .iter()
+        .filter_map(|item| item.time_range.split('-').nth(1))
+        .map(str::trim)
+        .filter(|time| !time.is_empty())
+        .max()
+        .map(str::to_string)
         .unwrap_or_else(|| "23:59".to_string());
 
     for update in updates {
@@ -437,6 +436,14 @@ async fn update_task_memories(
                     if let Err(err) = rt.db.record_task_memory_day(id, date, &last_time, duration) {
                         logger::error(format!("更新任务记忆失败：{err}"));
                     } else {
+                        // 任务在演进：名称/分类跟着更新，应用簇取并集，供下次匹配使用。
+                        if !summary.is_empty() {
+                            if let Err(err) =
+                                rt.db.update_task_memory_profile(id, summary, category, &apps)
+                            {
+                                logger::warn(format!("更新任务画像失败：{err}"));
+                            }
+                        }
                         logger::info(format!("[DailyAnalyzer] 更新任务记忆 #{id}: {summary}"));
                     }
                 }
