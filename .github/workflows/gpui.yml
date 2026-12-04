@@ -42,11 +42,18 @@ jobs:
       - name: Build release
         run: cargo build -p dm-app --release
 
+      - name: Bundle macOS app
+        if: runner.os == 'macOS'
+        run: |
+          bash scripts/bundle-macos.sh
+          ditto -c -k --sequesterRsrc --keepParent "target/release/Desktop Monitor.app" "target/release/Desktop-Monitor-macos.zip"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: desktop-monitor-${{ matrix.os }}
           path: |
+            target/release/Desktop-Monitor-macos.zip
             target/release/desktop-monitor
             target/release/desktop-monitor.exe
           if-no-files-found: warn

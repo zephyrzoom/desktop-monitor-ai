@@ -36,8 +36,12 @@ crates/app/                   # GPUI 界面
 ```bash
 cargo run -p dm-app                 # 启动（会同时开启后台监控）
 DM_NO_MONITOR=1 cargo run -p dm-app # 只看界面，不写采集数据
-cargo build -p dm-app --release     # 发布构建
+cargo build -p dm-app --release     # 发布构建（裸二进制）
+npm run bundle:mac                  # 打包成 Desktop Monitor.app（带图标与 bundle id）
 ```
+
+macOS 上建议用 `bundle:mac` 产物：裸二进制在菜单栏、Dock 和权限列表里都显示成
+`desktop-monitor`，打包后用 normal app 身份运行，屏幕录制权限等授权也更稳定。
 
 要求：Rust 1.100+（`gpui-pre` 快照依赖较新的标准库 API）。
 

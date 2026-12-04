@@ -20,7 +20,8 @@
     "build:tauri": "npm run bump && npm run typecheck && tauri build",
     "build:tauri:win": "npm run bump && tauri build --no-bundle",
     "build:tauri:linux": "npm run bump && tauri build --bundles deb",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "bundle:mac": "scripts/bundle-macos.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
