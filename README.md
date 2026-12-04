@@ -41,6 +41,9 @@ cargo build -p dm-app --release     # 发布构建
 
 要求：Rust 1.100+（`gpui-pre` 快照依赖较新的标准库 API）。
 
+平台支持：macOS / Windows。Linux 暂不可用——`gpui-pre` 的 wayland/x11 后端
+依赖尚未发布的 `accesskit_unix` 0.24，上游修复后开启对应 feature 即可。
+
 数据目录与旧版共用 `~/Library/Application Support/desktop-monitor`，
 `config.json` 与 `monitor.db` 格式不变，可以直接切换版本使用。
 

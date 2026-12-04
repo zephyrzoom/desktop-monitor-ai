@@ -3,6 +3,7 @@
 //! 后台采集/分析逻辑在 `dm-core`，这里只负责界面。
 
 mod app;
+mod autostart;
 mod components;
 mod icons;
 mod pages;

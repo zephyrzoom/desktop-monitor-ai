@@ -26,6 +26,9 @@ pub struct SettingsState {
     pub retention_days: Option<Entity<TextInput>>,
     pub monitoring_start: Option<Entity<TextInput>>,
     pub monitoring_end: Option<Entity<TextInput>>,
+    pub screenshot_interval: Option<Entity<TextInput>>,
+    pub window_poll: Option<Entity<TextInput>>,
+    pub idle_timeout: Option<Entity<TextInput>>,
 
     pub launch_at_startup: bool,
     pub monitoring_all_day: bool,
@@ -46,7 +49,8 @@ impl DesktopMonitorApp {
         let data_dir = core.runtime.data_dir.to_string_lossy().to_string();
 
         self.settings.data_dir = data_dir;
-        self.settings.launch_at_startup = config.general.launch_at_startup;
+        // 以系统实际状态为准：用户可能在系统设置里直接改过登录项
+        self.settings.launch_at_startup = crate::autostart::is_enabled();
         self.settings.monitoring_all_day = config.monitoring.monitoring_all_day;
         self.settings.schedule_date_mode = config.analysis.schedule_date_mode.clone();
 
@@ -97,6 +101,30 @@ impl DesktopMonitorApp {
                 cx,
                 config.monitoring.monitoring_start_time.clone(),
                 "00:00",
+            )
+        }));
+        self.settings.screenshot_interval = Some(cx.new(|cx| {
+            TextInput::new(
+                "screenshot-interval",
+                cx,
+                (config.monitoring.screenshot_interval_ms / 60_000).to_string(),
+                "10",
+            )
+        }));
+        self.settings.window_poll = Some(cx.new(|cx| {
+            TextInput::new(
+                "window-poll",
+                cx,
+                config.monitoring.window_poll_interval_ms.to_string(),
+                "1000",
+            )
+        }));
+        self.settings.idle_timeout = Some(cx.new(|cx| {
+            TextInput::new(
+                "idle-timeout",
+                cx,
+                config.monitoring.idle_timeout_minutes.to_string(),
+                "5",
             )
         }));
         self.settings.monitoring_end = Some(cx.new(|cx| {
@@ -175,12 +203,34 @@ impl DesktopMonitorApp {
 
         // 监控
         let mut monitoring = self.settings_card("监控", "截图与窗口记录的采集范围");
-        monitoring = monitoring.child(self.field(
-            "截图保存目录",
-            Some("留空则使用数据目录下的 screenshots"),
-            &self.settings.screenshots_dir,
-            cx,
-        ));
+        monitoring = monitoring
+            .child(self.field(
+                "截图保存目录",
+                Some("留空则使用数据目录下的 screenshots"),
+                &self.settings.screenshots_dir,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(self.field("定时截图间隔", Some("分钟"), &self.settings.screenshot_interval, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(self.field("窗口轮询间隔", Some("毫秒"), &self.settings.window_poll, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(self.field("空闲超时", Some("分钟"), &self.settings.idle_timeout, cx)),
+                    ),
+            );
 
         if !self.settings.monitoring_all_day {
             monitoring = monitoring
@@ -214,6 +264,15 @@ impl DesktopMonitorApp {
                         &theme,
                     ))
                     .child(components::button(
+                        "run-cleanup",
+                        "立即清理",
+                        Some(icons::TRASH),
+                        ButtonKind::Secondary,
+                        &theme,
+                        false,
+                        cx.listener(|this, _, _, cx| this.run_cleanup(cx)),
+                    ))
+                    .child(components::button(
                         "open-data-dir",
                         "打开目录",
                         Some(icons::FOLDER),
@@ -228,6 +287,20 @@ impl DesktopMonitorApp {
                     )),
             );
         root = root.child(data);
+
+        // 通用
+        let mut general = self.settings_card("通用", "随系统启动与后台运行");
+        general = general.child(self.toggle_row(
+            "开机自启",
+            "登录后在后台自动开始采集",
+            self.settings.launch_at_startup,
+            |this, cx| {
+                this.settings.launch_at_startup = !this.settings.launch_at_startup;
+                cx.notify();
+            },
+            cx,
+        ));
+        root = root.child(general);
 
         // 关于
         root = root.child(
@@ -395,6 +468,24 @@ impl DesktopMonitorApp {
 
         config.monitoring.screenshots_dir = text_of(&self.settings.screenshots_dir, cx).trim().to_string();
         config.monitoring.monitoring_all_day = self.settings.monitoring_all_day;
+        config.monitoring.screenshot_interval_ms =
+            text_of(&self.settings.screenshot_interval, cx)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(10)
+                .max(1)
+                * 60_000;
+        config.monitoring.window_poll_interval_ms =
+            text_of(&self.settings.window_poll, cx)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(1000)
+                .clamp(200, 60_000);
+        config.monitoring.idle_timeout_minutes =
+            text_of(&self.settings.idle_timeout, cx)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(5);
         config.monitoring.monitoring_start_time = text_of(&self.settings.monitoring_start, cx).trim().to_string();
         config.monitoring.monitoring_end_time = text_of(&self.settings.monitoring_end, cx).trim().to_string();
 
@@ -434,6 +525,10 @@ impl DesktopMonitorApp {
         })
         .detach();
 
+        if let Err(err) = crate::autostart::set(self.settings.launch_at_startup) {
+            errors.push(err);
+        }
+
         if errors.is_empty() {
             self.toast(components::Tone::Success, "配置已保存".into(), cx);
         } else {
@@ -445,6 +540,37 @@ impl DesktopMonitorApp {
         }
 
         let _ = theme;
+        cx.notify();
+    }
+
+    fn run_cleanup(&mut self, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let report = crate::spawn_blocking(move || {
+                dm_core::monitors::screenshot::cleanup(&core.runtime)
+            })
+            .await;
+
+            let _ = this.update(cx, |this, cx| match report {
+                Ok(report) => {
+                    let message = format!(
+                        "清理完成：记录 {} 条、窗口 {} 条、文件 {} 个{}",
+                        report.deleted_records,
+                        report.deleted_windows,
+                        report.deleted_files,
+                        if report.failed_files > 0 {
+                            format!("，{} 个文件删除失败", report.failed_files)
+                        } else {
+                            String::new()
+                        }
+                    );
+                    this.toast(components::Tone::Success, message, cx);
+                }
+                Err(err) => this.toast_error(err.to_string(), cx),
+            });
+        })
+        .detach();
+
         cx.notify();
     }
 }

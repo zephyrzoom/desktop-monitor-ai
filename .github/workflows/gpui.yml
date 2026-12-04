@@ -1,0 +1,52 @@
+name: GPUI Build
+
+# gpui 分支：Rust + GPUI 全原生界面
+on:
+  push:
+    branches: [gpui]
+  pull_request:
+    branches: [gpui]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux 暂不支持：gpui-pre 的 wayland/x11 后端依赖 accesskit_unix 0.24，
+        # 该版本尚未发布到 crates.io，上游修好后加回 ubuntu-latest
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # gpui-pre 快照要求较新的标准库 API（trim_prefix_suffix）
+          toolchain: 1.100.1
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: Check
+        run: cargo check --workspace --all-targets
+
+      - name: Build release
+        run: cargo build -p dm-app --release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-monitor-${{ matrix.os }}
+          path: |
+            target/release/desktop-monitor
+            target/release/desktop-monitor.exe
+          if-no-files-found: warn
