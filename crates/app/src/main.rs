@@ -48,7 +48,16 @@ fn main() {
 
     let app_core = core.clone();
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application();
+    // 关闭窗口只是隐藏应用；点 Dock 图标重新打开时把窗口拉回前台
+    application.on_reopen(|cx| {
+        for handle in cx.windows() {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+        cx.activate(true);
+    });
+
+    application.run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
         let core = app_core.clone();
 
