@@ -1,0 +1,470 @@
+//! 配置页：AI 接口、定时分析、监控与数据保留。
+
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{div, px, AnyElement, Context, Entity, IntoElement, SharedString};
+use dm_core::AppCore;
+
+use crate::app::DesktopMonitorApp;
+use crate::components::{self, ButtonKind};
+use crate::icons;
+use crate::text_input::TextInput;
+use crate::theme::{medium, semibold};
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub loaded: bool,
+    pub data_dir: String,
+
+    pub api_key: Option<Entity<TextInput>>,
+    pub base_url: Option<Entity<TextInput>>,
+    pub model: Option<Entity<TextInput>>,
+    pub custom_headers: Option<Entity<TextInput>>,
+    pub schedule_time: Option<Entity<TextInput>>,
+    pub screenshots_dir: Option<Entity<TextInput>>,
+    pub retention_days: Option<Entity<TextInput>>,
+    pub monitoring_start: Option<Entity<TextInput>>,
+    pub monitoring_end: Option<Entity<TextInput>>,
+
+    pub launch_at_startup: bool,
+    pub monitoring_all_day: bool,
+    pub schedule_date_mode: String,
+    pub saving: bool,
+}
+
+fn text_of(input: &Option<Entity<TextInput>>, cx: &Context<DesktopMonitorApp>) -> String {
+    input
+        .as_ref()
+        .map(|entity| entity.read(cx).value().to_string())
+        .unwrap_or_default()
+}
+
+impl DesktopMonitorApp {
+    pub fn settings_load(&mut self, core: Arc<AppCore>, cx: &mut Context<Self>) {
+        let config = core.runtime.config.get();
+        let data_dir = core.runtime.data_dir.to_string_lossy().to_string();
+
+        self.settings.data_dir = data_dir;
+        self.settings.launch_at_startup = config.general.launch_at_startup;
+        self.settings.monitoring_all_day = config.monitoring.monitoring_all_day;
+        self.settings.schedule_date_mode = config.analysis.schedule_date_mode.clone();
+
+        self.settings.api_key = Some(cx.new(|cx| {
+            TextInput::new("api-key", cx, config.analysis.api_key.clone(), "sk-...")
+        }));
+        self.settings.base_url = Some(cx.new(|cx| {
+            TextInput::new(
+                "base-url",
+                cx,
+                config.analysis.base_url.clone(),
+                "https://api.openai.com/v1",
+            )
+        }));
+        self.settings.model = Some(cx.new(|cx| {
+            TextInput::new("model", cx, config.analysis.model.clone(), "gpt-4o")
+        }));
+        self.settings.custom_headers = Some(cx.new(|cx| {
+            TextInput::new(
+                "custom-headers",
+                cx,
+                config.analysis.custom_headers.clone(),
+                r#"{"X-Trace-Id":"..."}（可选）"#,
+            )
+        }));
+        self.settings.schedule_time = Some(cx.new(|cx| {
+            TextInput::new("schedule-time", cx, config.analysis.schedule_time.clone(), "23:00")
+        }));
+        self.settings.screenshots_dir = Some(cx.new(|cx| {
+            TextInput::new(
+                "screenshots-dir",
+                cx,
+                config.monitoring.screenshots_dir.clone(),
+                "留空使用默认目录",
+            )
+        }));
+        self.settings.retention_days = Some(cx.new(|cx| {
+            TextInput::new(
+                "retention-days",
+                cx,
+                config.cleanup.retention_days.to_string(),
+                "30",
+            )
+        }));
+        self.settings.monitoring_start = Some(cx.new(|cx| {
+            TextInput::new(
+                "monitoring-start",
+                cx,
+                config.monitoring.monitoring_start_time.clone(),
+                "00:00",
+            )
+        }));
+        self.settings.monitoring_end = Some(cx.new(|cx| {
+            TextInput::new(
+                "monitoring-end",
+                cx,
+                config.monitoring.monitoring_end_time.clone(),
+                "23:59",
+            )
+        }));
+
+        self.settings.loaded = true;
+        cx.notify();
+    }
+
+    pub fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+
+        let header = self.header(
+            "配置",
+            Some("AI 接口、定时分析与数据保留".into()),
+            Some(components::button(
+                "save-settings",
+                if self.settings.saving { "保存中…" } else { "保存" },
+                Some(icons::CHECK),
+                ButtonKind::Primary,
+                &theme,
+                self.settings.saving,
+                cx.listener(|this, _, _, cx| this.settings_save(cx)),
+            )
+            .into_any_element()),
+            cx,
+        );
+
+        let mut root = div().flex().flex_col().gap(px(16.)).child(header);
+
+        // AI 接口
+        let mut ai = self.settings_card("AI 分析接口", "兼容 OpenAI Chat Completions 协议");
+        ai = ai
+            .child(self.field(
+                "API Key",
+                Some("仅保存在本机 config.json"),
+                &self.settings.api_key,
+                cx,
+            ))
+            .child(self.field(
+                "Base URL",
+                Some("中转服务填到 /v1 为止"),
+                &self.settings.base_url,
+                cx,
+            ))
+            .child(self.field("模型", Some("如 gpt-4o / claude-sonnet-4-5"), &self.settings.model, cx))
+            .child(self.field(
+                "自定义请求头",
+                Some("JSON 对象，可选"),
+                &self.settings.custom_headers,
+                cx,
+            ));
+        root = root.child(ai);
+
+        // 定时分析
+        let mut schedule = self.settings_card("定时分析", "每天固定时间自动生成前一日的日报");
+        schedule = schedule
+            .child(self.field("触发时间", Some("24 小时制 HH:MM"), &self.settings.schedule_time, cx))
+            .child(self.date_mode_field(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(components::label_text("季度 / 年度汇总", &theme))
+                    .child(components::hint("随每日分析自动补齐上一个完整周期", &theme)),
+            );
+        root = root.child(schedule);
+
+        // 监控
+        let mut monitoring = self.settings_card("监控", "截图与窗口记录的采集范围");
+        monitoring = monitoring.child(self.field(
+            "截图保存目录",
+            Some("留空则使用数据目录下的 screenshots"),
+            &self.settings.screenshots_dir,
+            cx,
+        ));
+
+        if !self.settings.monitoring_all_day {
+            monitoring = monitoring
+                .child(self.field("监控开始时间", None, &self.settings.monitoring_start, cx))
+                .child(self.field("监控结束时间", None, &self.settings.monitoring_end, cx));
+        }
+        monitoring = monitoring.child(self.toggle_row(
+            "全天监控",
+            "关闭后只在上面设定的时间段内采集",
+            self.settings.monitoring_all_day,
+            |this, cx| {
+                this.settings.monitoring_all_day = !this.settings.monitoring_all_day;
+                cx.notify();
+            },
+            cx,
+        ));
+        root = root.child(monitoring);
+
+        // 数据
+        let mut data = self.settings_card("数据保留", "过期截图与记录会被自动清理");
+        data = data
+            .child(self.field("保留天数", Some("每天凌晨自动清理一次"), &self.settings.retention_days, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(components::hint(
+                        format!("数据目录：{}", self.settings.data_dir),
+                        &theme,
+                    ))
+                    .child(components::button(
+                        "open-data-dir",
+                        "打开目录",
+                        Some(icons::FOLDER),
+                        ButtonKind::Secondary,
+                        &theme,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let path = this.settings.data_dir.clone();
+                            open_path(&path);
+                            this.toast(components::Tone::Info, "已打开数据目录".into(), cx);
+                        }),
+                    )),
+            );
+        root = root.child(data);
+
+        // 关于
+        root = root.child(
+            components::card(&theme)
+                .p(px(16.))
+                .gap_2()
+                .child(components::section_title("关于", &theme))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.text_2)
+                        .child(format!(
+                            "Desktop Monitor {} · Rust GPUI 版",
+                            self.version
+                        )),
+                )
+                .when_some(self.build_time.clone(), |el, time| {
+                    el.child(components::hint(format!("构建于 {time}"), &theme))
+                }),
+        );
+
+        root.into_any_element()
+    }
+
+    fn settings_card(&self, title: &str, desc: &str) -> gpui::Div {
+        let theme = self.theme;
+        components::card(&theme)
+            .p(px(16.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(components::section_title(title, &theme))
+                    .child(components::hint(desc, &theme)),
+            )
+    }
+
+    fn field(
+        &self,
+        label: &str,
+        hint: Option<&str>,
+        input: &Option<Entity<TextInput>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let _ = cx;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(components::label_text(label, &theme))
+                    .when_some(hint.map(|h| h.to_string()), |el, text| {
+                        el.child(components::hint(text, &theme))
+                    }),
+            )
+            .when_some(input.clone(), |el, input| el.child(input))
+            .into_any_element()
+    }
+
+    fn date_mode_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let current = self.settings.schedule_date_mode.clone();
+        let options = [
+            ("auto", "自动（6 点前算前一天）"),
+            ("today", "当天"),
+            ("previous", "前一天"),
+        ];
+
+        let pills: Vec<AnyElement> = options
+            .into_iter()
+            .map(|(value, label)| {
+                let selected = current == value;
+                let value = value.to_string();
+                div()
+                    .id(format!("date-mode-{}", value))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.schedule_date_mode = value.clone();
+                        cx.notify();
+                    }))
+                    .child(components::pill(label, selected, &theme))
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(components::label_text("分析日期", &theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .children(pills),
+            )
+            .into_any_element()
+    }
+
+    fn toggle_row(
+        &self,
+        label: &str,
+        hint: &str,
+        enabled: bool,
+        toggle: impl Fn(&mut DesktopMonitorApp, &mut Context<DesktopMonitorApp>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(components::label_text(label, &theme))
+                    .child(components::hint(hint, &theme)),
+            )
+            .child(
+                div()
+                    .id(format!("toggle-{}", label))
+                    .cursor_pointer()
+                    .w(px(38.))
+                    .h(px(22.))
+                    .rounded(px(999.))
+                    .bg(if enabled { theme.accent } else { theme.surface_3 })
+                    .flex()
+                    .items_center()
+                    .px(px(3.))
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded(px(999.))
+                            .bg(gpui::rgb(0xffffff))
+                            .when(enabled, |el| el.ml_auto()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn settings_save(&mut self, cx: &mut Context<Self>) {
+        let theme = self.theme;
+        let mut config = self.core.runtime.config.get();
+
+        config.analysis.api_key = text_of(&self.settings.api_key, cx).trim().to_string();
+        config.analysis.base_url = text_of(&self.settings.base_url, cx).trim().to_string();
+        config.analysis.model = text_of(&self.settings.model, cx).trim().to_string();
+        config.analysis.custom_headers = text_of(&self.settings.custom_headers, cx).trim().to_string();
+        config.analysis.schedule_time = text_of(&self.settings.schedule_time, cx).trim().to_string();
+        config.analysis.schedule_date_mode = self.settings.schedule_date_mode.clone();
+
+        config.monitoring.screenshots_dir = text_of(&self.settings.screenshots_dir, cx).trim().to_string();
+        config.monitoring.monitoring_all_day = self.settings.monitoring_all_day;
+        config.monitoring.monitoring_start_time = text_of(&self.settings.monitoring_start, cx).trim().to_string();
+        config.monitoring.monitoring_end_time = text_of(&self.settings.monitoring_end, cx).trim().to_string();
+
+        let retention = text_of(&self.settings.retention_days, cx)
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(30)
+            .max(1);
+        config.cleanup.retention_days = retention;
+        config.general.launch_at_startup = self.settings.launch_at_startup;
+
+        let mut errors = Vec::new();
+        for (section, value) in [
+            ("general", serde_json::to_value(&config.general)),
+            ("monitoring", serde_json::to_value(&config.monitoring)),
+            ("analysis", serde_json::to_value(&config.analysis)),
+            ("cleanup", serde_json::to_value(&config.cleanup)),
+        ] {
+            match value {
+                Ok(value) => {
+                    if let Err(err) = self.core.runtime.config.set_section(section, value) {
+                        errors.push(err);
+                    }
+                }
+                Err(err) => errors.push(err.to_string()),
+            }
+        }
+
+        // 保留天数改小后立即清理一次
+        let core = self.core.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = crate::spawn_blocking(move || {
+                dm_core::monitors::screenshot::cleanup(&core.runtime);
+            })
+            .await;
+            let _ = this.update(cx, |_this, cx| cx.notify());
+        })
+        .detach();
+
+        if errors.is_empty() {
+            self.toast(components::Tone::Success, "配置已保存".into(), cx);
+        } else {
+            self.toast(
+                components::Tone::Danger,
+                format!("保存失败：{}", errors.join("；")),
+                cx,
+            );
+        }
+
+        let _ = theme;
+        cx.notify();
+    }
+}
+
+fn open_path(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let command = "open";
+    #[cfg(target_os = "windows")]
+    let command = "explorer";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let command = "xdg-open";
+
+    let _ = std::fs::create_dir_all(path);
+    let _ = std::process::Command::new(command).arg(path).spawn();
+}
+
+fn _unused(_: SharedString, _: crate::theme::Theme) {
+    let _ = medium();
+    let _ = semibold();
+}

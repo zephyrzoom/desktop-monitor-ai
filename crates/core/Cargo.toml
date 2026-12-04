@@ -1,0 +1,21 @@
+[package]
+name = "dm-core"
+description = "Desktop Monitor 核心：采集、存储、分析与调度（与 UI 无关）"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+base64 = "0.22"
+reqwest = { version = "0.12", features = ["json"] }
+xcap = "0.9"
+active-win-pos-rs = "0.11"
+user-idle = "0.6"
+dirs = "6"

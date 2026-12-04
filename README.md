@@ -1,5 +1,59 @@
 # Desktop Monitor AI
 
+桌面监控系统：自动采集屏幕截图和活动窗口数据，利用 AI 分析并生成每日工作总结。
+
+仓库里有两套界面实现：
+
+| 分支 | 界面 | 状态 |
+|------|------|------|
+| `new-ui` / `tauri` | Tauri 2 + React 19 | 维护中 |
+| `gpui`（当前） | Rust + GPUI 全原生 | 新版，正在迁移功能 |
+
+## GPUI 版（当前分支）
+
+界面完全用 Rust + [GPUI](https://gpui.rs) 重写，不再有 WebView 与前端构建链。
+
+```
+Cargo.toml                    # workspace
+crates/core/                  # 与界面无关的核心：采集 / 存储 / AI 分析 / 调度
+├── src/db/                   # SQLite 连接、迁移与查询
+├── src/monitors/             # 截图与活动窗口采集
+├── src/analyzer/             # 视觉模型分析、日报与周期汇总
+├── src/config.rs             # 配置读写（沿用旧目录与 config.json）
+├── src/runtime.rs            # 运行时状态 + 事件总线（broadcast）
+└── src/lib.rs                # AppCore 初始化、tokio 常驻运行时
+crates/app/                   # GPUI 界面
+├── src/app.rs                # 根视图、侧边栏、页面路由、事件订阅
+├── src/components.rs         # 卡片 / 按钮 / 空状态 / 进度条等
+├── src/text_input.rs         # 轻量文本输入框
+├── src/theme.rs              # 设计令牌（浅色 / 深色）
+├── src/icons.rs              # 内嵌 SVG 图标
+└── src/pages/                # 今日概览 / 日报 / 季度 / 年度 / 配置
+```
+
+### 构建与运行
+
+```bash
+cargo run -p dm-app                 # 启动（会同时开启后台监控）
+DM_NO_MONITOR=1 cargo run -p dm-app # 只看界面，不写采集数据
+cargo build -p dm-app --release     # 发布构建
+```
+
+要求：Rust 1.100+（`gpui-pre` 快照依赖较新的标准库 API）。
+
+数据目录与旧版共用 `~/Library/Application Support/desktop-monitor`，
+`config.json` 与 `monitor.db` 格式不变，可以直接切换版本使用。
+
+### 与 Tauri 版的差异
+
+- 界面用 GPUI 原生绘制，关闭窗口只隐藏应用，后台采集继续运行
+- 事件从 Tauri `emit` 改为进程内 `broadcast` 通道，界面按需刷新
+- 托盘菜单与开机自启尚未迁移（后续补）
+
+---
+
+## Tauri 版（`new-ui` 分支）
+
 基于 Tauri 的桌面监控系统，通过自动采集屏幕截图和活动窗口数据，利用 AI 智能分析并生成每日工作内容总结。
 
 ## 核心功能
