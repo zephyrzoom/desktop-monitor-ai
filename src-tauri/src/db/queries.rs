@@ -750,4 +750,31 @@ mod task_memory_tests {
 
         cleanup(&path);
     }
+
+    #[test]
+    fn opening_balance_keeps_history_when_task_continues() {
+        let (db, path) = open_temp_db("opening");
+        // 模拟升级前的老记忆：有累计时长，但没有按天明细
+        let id = insert(&db, "改登录页", "2026-11-25", &["VS Code"]);
+        {
+            let conn = db.conn();
+            conn.execute(
+                "UPDATE task_memory SET cumulative_duration_ms = 36000000 WHERE id = ?1",
+                params![id],
+            )
+            .unwrap();
+            conn.execute(crate::db::migrations::TASK_MEMORY_OPENING_BALANCE, [])
+                .unwrap();
+        }
+
+        // 迁移后第一次 continue：应叠加在期初值上，而不是被重算成只剩当天时长
+        db.record_task_memory_day(id, "2026-12-01", "10:00", 3_600_000)
+            .unwrap();
+
+        let memories = db.active_task_memories("2026-12-01", 3).unwrap();
+        assert_eq!(memories[0].cumulative_duration_ms, 39_600_000);
+        assert_eq!(memories[0].last_active_date, "2026-12-01");
+
+        cleanup(&path);
+    }
 }

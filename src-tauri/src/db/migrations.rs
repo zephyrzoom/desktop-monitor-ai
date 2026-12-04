@@ -1,5 +1,17 @@
 use rusqlite::Connection;
 
+/// 为升级前已有的任务记忆补一条「期初」明细。
+///
+/// 累计时长改为由 `task_memory_day` 派生后，没有明细的老记忆在首次被 continue 命中时，
+/// 会被重算成「只剩当天时长」，历史累计凭空消失。用原累计值补一条期初行让总量连续；
+/// 只对「完全没有明细」的记忆执行，重复升级也不会虚增。
+pub(crate) const TASK_MEMORY_OPENING_BALANCE: &str =
+    r#"INSERT OR IGNORE INTO task_memory_day (task_memory_id, date, last_active_time, duration_ms)
+       SELECT id, last_active_date, last_active_time, cumulative_duration_ms
+         FROM task_memory
+        WHERE cumulative_duration_ms > 0
+          AND id NOT IN (SELECT task_memory_id FROM task_memory_day)"#;
+
 /// 与旧版 Electron 实现完全一致的 schema，保证已有 monitor.db 可直接复用。
 const MIGRATIONS: &[&str] = &[
     r#"CREATE TABLE IF NOT EXISTS screenshots (
@@ -76,6 +88,7 @@ const MIGRATIONS: &[&str] = &[
          SELECT MIN(id) FROM task_memory GROUP BY task_summary, last_active_date
        )"#,
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_memory_summary_date ON task_memory(task_summary, last_active_date)",
+    TASK_MEMORY_OPENING_BALANCE,
 ];
 
 pub fn run(conn: &Connection) -> rusqlite::Result<()> {
