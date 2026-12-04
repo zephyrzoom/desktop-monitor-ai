@@ -492,16 +492,17 @@ impl DesktopMonitorApp {
         );
 
         if !data.summary.trim().is_empty() {
-            root = root.child(self.text_section("概述", vec![data.summary.clone()], None));
+            root = root.child(self.text_section("概述", vec![data.summary.clone()], None, cx));
         }
         if !data.highlights.is_empty() {
-            root = root.child(self.text_section("工作亮点", data.highlights.clone(), None));
+            root = root.child(self.text_section("工作亮点", data.highlights.clone(), None, cx));
         }
         if !data.problems.is_empty() {
             root = root.child(self.text_section(
                 "工作中存在的主要问题和不足",
                 data.problems.clone(),
                 Some(icons::ALERT),
+                cx,
             ));
         }
         if !data.improvements.is_empty() {
@@ -509,6 +510,7 @@ impl DesktopMonitorApp {
                 "下一步的改进计划",
                 data.improvements.clone(),
                 Some(icons::CHECK),
+                cx,
             ));
         }
 
@@ -593,7 +595,7 @@ impl DesktopMonitorApp {
         }
 
         if !data.summary.trim().is_empty() {
-            root = root.child(self.text_section("总结", vec![data.summary.clone()], None));
+            root = root.child(self.text_section("总结", vec![data.summary.clone()], None, cx));
         }
 
         root.into_any_element()
@@ -622,8 +624,17 @@ impl DesktopMonitorApp {
         title: &str,
         items: Vec<String>,
         icon_data: Option<&'static [u8]>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let section_text = {
+            let mut text = format!("【{title}】");
+            if !items.is_empty() {
+                text.push('\n');
+                text.push_str(&numbered(&items));
+            }
+            text
+        };
         let rows: Vec<AnyElement> = items
             .into_iter()
             .enumerate()
@@ -671,7 +682,20 @@ impl DesktopMonitorApp {
                             .font_weight(semibold())
                             .text_color(theme.text)
                             .child(title.to_string()),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child(components::icon_button(
+                        format!("copy-section-{title}"),
+                        icons::COPY,
+                        &theme,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                section_text.clone(),
+                            ));
+                            this.toast(components::Tone::Success, "已复制本节".into(), cx);
+                        }),
+                    )),
             )
             .child(div().flex().flex_col().gap(px(6.)).children(rows))
             .into_any_element()
