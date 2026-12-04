@@ -1,4 +1,4 @@
-//! 季度 / 年度汇总：查看已生成汇总，也可以手动触发重新生成。
+//! 季度 / 年度汇总：选择任意周期查看，也可以手动触发重新生成。
 
 use serde::Deserialize;
 
@@ -84,19 +84,37 @@ pub enum SummaryContent {
     Year(YearSummary),
 }
 
-#[derive(Default)]
 pub struct SummaryState {
     pub kind_quarter: bool,
-    pub label: String,
+    /// 当前查看的年份 / 季度，季度页两个都生效
+    pub year: i32,
+    pub quarter: u32,
     pub loading: bool,
     pub content: Option<SummaryContent>,
+    /// 已生成过汇总的周期标签，用于在选择器上打点
     pub available: Vec<String>,
-    pub raw_error: Option<String>,
 }
 
-impl Default for SummaryKind {
+impl Default for SummaryState {
     fn default() -> Self {
-        SummaryKind::Quarter
+        let now = chrono::Local::now();
+        Self {
+            kind_quarter: true,
+            year: chrono::Datelike::year(&now),
+            quarter: (chrono::Datelike::month(&now) - 1) / 3 + 1,
+            loading: false,
+            content: None,
+            available: Vec::new(),
+        }
+    }
+}
+
+impl SummaryState {
+    fn label(&self, kind: SummaryKind) -> String {
+        match kind {
+            SummaryKind::Quarter => format!("{}-Q{}", self.year, self.quarter),
+            SummaryKind::Year => self.year.to_string(),
+        }
     }
 }
 
@@ -110,14 +128,16 @@ impl DesktopMonitorApp {
 
     pub fn load_summary(&mut self, cx: &mut Context<Self>) {
         let kind = self.current_kind();
-        if self.summary.label.is_empty() || self.summary.kind_quarter != (kind == SummaryKind::Quarter)
-        {
+        if self.summary.kind_quarter != (kind == SummaryKind::Quarter) {
+            // 切换页面时回到当前周期
+            let now = chrono::Local::now();
             self.summary.kind_quarter = kind == SummaryKind::Quarter;
-            self.summary.label = default_label(kind);
+            self.summary.year = chrono::Datelike::year(&now);
+            self.summary.quarter = (chrono::Datelike::month(&now) - 1) / 3 + 1;
             self.summary.content = None;
         }
 
-        let label = self.summary.label.clone();
+        let label = self.summary.label(kind);
         let period_type = kind.period_type().to_string();
         let runtime = self.core.runtime.clone();
         self.summary.loading = true;
@@ -128,8 +148,9 @@ impl DesktopMonitorApp {
                     .db
                     .periodic_summaries_by_type(&period_type)
                     .unwrap_or_default();
-                let available: Vec<String> = rows.iter().map(|row| row.period_label.clone()).collect();
-                let current = rows
+                let available: Vec<String> =
+                    rows.iter().map(|row| row.period_label.clone()).collect();
+                let content = rows
                     .into_iter()
                     .find(|row| row.period_label == label)
                     .and_then(|row| {
@@ -143,7 +164,7 @@ impl DesktopMonitorApp {
                                 .map(SummaryContent::Year)
                         }
                     });
-                (available, current)
+                (available, content)
             })
             .await
             .unwrap_or((Vec::new(), None));
@@ -170,38 +191,42 @@ impl DesktopMonitorApp {
 
     fn render_summary_page(&self, kind: SummaryKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let label = self.summary.label.clone();
         let busy = self.is_busy();
+        let period_label = self.summary.label(kind);
 
         let header = self.header(
             kind.title(),
             Some(kind.description().to_string()),
-            Some(components::button(
-                "generate-summary",
-                "生成汇总",
-                Some(icons::SPARKLES),
-                ButtonKind::Primary,
-                &theme,
-                busy,
-                cx.listener(move |this, _, _, cx| {
-                    this.generate_summary(kind, cx);
-                }),
-            )
-            .into_any_element()),
+            Some(
+                components::button(
+                    "generate-summary",
+                    if busy {
+                        "生成中…"
+                    } else if self.summary.available.contains(&period_label) {
+                        "重新生成"
+                    } else {
+                        "生成汇总"
+                    },
+                    Some(icons::SPARKLES),
+                    ButtonKind::Primary,
+                    &theme,
+                    busy,
+                    cx.listener(move |this, _, _, cx| {
+                        this.generate_summary(kind, cx);
+                    }),
+                )
+                .into_any_element(),
+            ),
             cx,
         );
 
         let mut root = div().flex().flex_col().gap(px(16.)).child(header);
 
-        root = root.child(self.summary_toolbar(kind, cx));
-
-        if let Some(error) = self.summary.raw_error.clone() {
-            root = root.child(components::alert(
-                error,
-                components::Tone::Danger,
-                &theme,
-            ));
+        if let Some(card) = self.analysis_progress(cx) {
+            root = root.child(card);
         }
+
+        root = root.child(self.summary_toolbar(kind, cx));
 
         if self.summary.loading {
             root = root.child(
@@ -217,10 +242,10 @@ impl DesktopMonitorApp {
         } else {
             match (&self.summary.content, kind) {
                 (Some(SummaryContent::Quarter(data)), SummaryKind::Quarter) => {
-                    root = root.child(self.quarter_content(&label, data, cx));
+                    root = root.child(self.quarter_content(&period_label, data, cx));
                 }
                 (Some(SummaryContent::Year(data)), SummaryKind::Year) => {
-                    root = root.child(self.year_content(&label, data, cx));
+                    root = root.child(self.year_content(&period_label, data, cx));
                 }
                 _ => {
                     root = root.child(components::empty_state(
@@ -229,7 +254,7 @@ impl DesktopMonitorApp {
                         } else {
                             icons::LAYERS
                         },
-                        format!("{} 还没有汇总", label),
+                        format!("{} 还没有汇总", self.period_display(kind)),
                         "点击右上角「生成汇总」，AI 会读取该周期的日报内容整理成汇总",
                         &theme,
                     ));
@@ -240,74 +265,147 @@ impl DesktopMonitorApp {
         root.into_any_element()
     }
 
+    fn period_display(&self, kind: SummaryKind) -> String {
+        match kind {
+            SummaryKind::Quarter => {
+                format!("{} 年第 {} 季度", self.summary.year, self.summary.quarter)
+            }
+            SummaryKind::Year => format!("{} 年", self.summary.year),
+        }
+    }
+
+    /// 周期选择：年份左右切换；季度页再加 Q1~Q4，已生成的季度打绿点。
     fn summary_toolbar(&self, kind: SummaryKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let mut pills: Vec<AnyElement> = Vec::new();
+        let year = self.summary.year;
+        let this_year = chrono::Datelike::year(&chrono::Local::now());
 
-        for item in self.summary.available.iter().take(10) {
-            let selected = item == &self.summary.label;
-            let target = item.clone();
-            let label = if kind == SummaryKind::Quarter {
-                format_quarter_label(item)
-            } else {
-                format!("{item} 年")
-            };
-            pills.push(
+        let mut toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(components::icon_button(
+                "prev-year",
+                icons::CHEVRON_LEFT,
+                &theme,
+                year <= 2000,
+                cx.listener(|this, _, _, cx| this.shift_year(-1, cx)),
+            ))
+            .child(
                 div()
-                    .id(format!("summary-pill-{}", item))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_summary(target.clone(), cx);
-                    }))
-                    .child(components::pill(label, selected, &theme))
-                    .into_any_element(),
-            );
-        }
+                    .min_w(px(64.))
+                    .text_center()
+                    .text_size(px(13.))
+                    .font_weight(medium())
+                    .text_color(theme.text)
+                    .child(format!("{year} 年")),
+            )
+            .child(components::icon_button(
+                "next-year",
+                icons::CHEVRON_RIGHT,
+                &theme,
+                year >= this_year,
+                cx.listener(|this, _, _, cx| this.shift_year(1, cx)),
+            ));
 
-        let current_label = if kind == SummaryKind::Quarter {
-            format_quarter_label(&self.summary.label)
-        } else {
-            format!("{} 年", self.summary.label)
-        };
+        if kind == SummaryKind::Quarter {
+            let mut quarters = div().flex().flex_row().items_center().gap_1();
+            for quarter in 1..=4u32 {
+                let label = format!("{year}-Q{quarter}");
+                let selected = self.summary.quarter == quarter;
+                let generated = self.summary.available.contains(&label);
+                quarters = quarters.child(
+                    div()
+                        .id(format!("quarter-{quarter}"))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_quarter(quarter, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .px(px(10.))
+                                .h(px(26.))
+                                .rounded(px(999.))
+                                .border_1()
+                                .border_color(if selected {
+                                    theme.accent
+                                } else {
+                                    theme.border
+                                })
+                                .bg(if selected {
+                                    theme.accent_soft
+                                } else {
+                                    theme.surface
+                                })
+                                .text_size(px(12.))
+                                .text_color(if selected {
+                                    theme.accent
+                                } else {
+                                    theme.text_2
+                                })
+                                .child(format!("Q{quarter}"))
+                                .when(generated, |el| {
+                                    el.child(
+                                        div()
+                                            .size(px(5.))
+                                            .rounded(px(999.))
+                                            .bg(theme.success),
+                                    )
+                                }),
+                        ),
+                );
+            }
+            toolbar = toolbar
+                .child(components::vertical_divider(&theme))
+                .child(quarters);
+        }
 
         components::card(&theme)
             .flex_row()
             .items_center()
             .gap_3()
             .px(px(14.))
-            .py(px(10.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(medium())
-                    .text_color(theme.text)
-                    .child(current_label),
-            )
-            .when(!pills.is_empty(), |el| {
-                el.child(components::vertical_divider(&theme))
-                    .child(components::hint("已生成", &theme))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .children(pills),
-                    )
-            })
+            .py(px(8.))
+            .child(toolbar)
+            .child(div().flex_1())
+            .child(components::hint(
+                if self.summary.available.is_empty() {
+                    "尚无已生成的汇总".to_string()
+                } else {
+                    format!("已生成 {} 个周期", self.summary.available.len())
+                },
+                &theme,
+            ))
             .into_any_element()
     }
 
-    fn select_summary(&mut self, label: String, cx: &mut Context<Self>) {
-        if self.summary.label == label {
+    fn shift_year(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = self.summary.year + delta;
+        let this_year = chrono::Datelike::year(&chrono::Local::now());
+        if next < 2000 || next > this_year {
             return;
         }
-        self.summary.label = label;
+        self.summary.year = next;
+        self.summary.content = None;
+        self.load_summary(cx);
+    }
+
+    fn select_quarter(&mut self, quarter: u32, cx: &mut Context<Self>) {
+        if self.summary.quarter == quarter {
+            return;
+        }
+        self.summary.quarter = quarter;
+        self.summary.content = None;
         self.load_summary(cx);
     }
 
     fn generate_summary(&mut self, kind: SummaryKind, cx: &mut Context<Self>) {
-        let label = self.summary.label.clone();
+        let label = self.summary.label(kind);
         if !self.core.runtime.begin_analysis("summary", &label) {
             self.toast(
                 components::Tone::Warning,
@@ -348,11 +446,7 @@ impl DesktopMonitorApp {
                 this.analyzing = None;
                 match result {
                     Ok(true) => {
-                        this.toast(
-                            components::Tone::Success,
-                            "汇总已生成".into(),
-                            cx,
-                        );
+                        this.toast(components::Tone::Success, "汇总已生成".into(), cx);
                     }
                     Ok(false) => {
                         this.toast(
@@ -383,21 +477,25 @@ impl DesktopMonitorApp {
         let theme = self.theme;
         let mut root = div().flex().flex_col().gap(px(12.)).child(
             div()
-                .text_size(px(18.))
-                .font_weight(semibold())
-                .text_color(theme.text)
-                .child(format!("{} 工作汇总", format_quarter_label(label))),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(semibold())
+                        .text_color(theme.text)
+                        .child(format!("{} 工作汇总", format_quarter_label(label))),
+                )
+                .child(self.copy_button(build_quarter_text(label, data), cx)),
         );
 
         if !data.summary.trim().is_empty() {
             root = root.child(self.text_section("概述", vec![data.summary.clone()], None));
         }
         if !data.highlights.is_empty() {
-            root = root.child(self.text_section(
-                "工作亮点",
-                data.highlights.clone(),
-                None,
-            ));
+            root = root.child(self.text_section("工作亮点", data.highlights.clone(), None));
         }
         if !data.problems.is_empty() {
             root = root.child(self.text_section(
@@ -427,7 +525,6 @@ impl DesktopMonitorApp {
             ));
         }
 
-        let _ = cx;
         root.into_any_element()
     }
 
@@ -435,10 +532,18 @@ impl DesktopMonitorApp {
         let theme = self.theme;
         let mut root = div().flex().flex_col().gap(px(12.)).child(
             div()
-                .text_size(px(18.))
-                .font_weight(semibold())
-                .text_color(theme.text)
-                .child(format!("{label} 年度工作总结")),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(semibold())
+                        .text_color(theme.text)
+                        .child(format!("{label} 年度工作总结")),
+                )
+                .child(self.copy_button(build_year_text(label, data), cx)),
         );
 
         if !data.opening.trim().is_empty() {
@@ -491,8 +596,25 @@ impl DesktopMonitorApp {
             root = root.child(self.text_section("总结", vec![data.summary.clone()], None));
         }
 
-        let _ = cx;
         root.into_any_element()
+    }
+
+    fn copy_button(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let disabled = text.trim().is_empty();
+        components::button(
+            "copy-summary",
+            "复制全文",
+            Some(icons::COPY),
+            ButtonKind::Secondary,
+            &theme,
+            disabled,
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                this.toast(components::Tone::Success, "已复制到剪贴板".into(), cx);
+            }),
+        )
+        .into_any_element()
     }
 
     fn text_section(
@@ -556,17 +678,6 @@ impl DesktopMonitorApp {
     }
 }
 
-fn default_label(kind: SummaryKind) -> String {
-    let now = chrono::Local::now();
-    match kind {
-        SummaryKind::Quarter => {
-            let quarter = (chrono::Datelike::month(&now) - 1) / 3 + 1;
-            format!("{}-Q{}", chrono::Datelike::year(&now), quarter)
-        }
-        SummaryKind::Year => chrono::Datelike::year(&now).to_string(),
-    }
-}
-
 fn parse_quarter(label: &str) -> Option<(i32, u32)> {
     let (year, quarter) = label.split_once("-Q")?;
     Some((year.parse().ok()?, quarter.parse().ok()?))
@@ -592,4 +703,74 @@ fn chinese_number(index: usize) -> String {
         .get(index)
         .map(|value| value.to_string())
         .unwrap_or_else(|| (index + 1).to_string())
+}
+
+fn numbered(items: &[String]) -> String {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| format!("{}. {item}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 与旧版 renderer 的「复制全文」保持一致的分节格式
+fn build_quarter_text(label: &str, data: &QuarterSummary) -> String {
+    let mut blocks = vec![format!("{}工作汇总", format_quarter_label(label))];
+    if !data.summary.trim().is_empty() {
+        blocks.push(format!("【概述】\n{}", data.summary));
+    }
+    if !data.highlights.is_empty() {
+        blocks.push(format!("【工作亮点】\n{}", numbered(&data.highlights)));
+    }
+    if !data.problems.is_empty() {
+        blocks.push(format!(
+            "【工作中存在的主要问题和不足】\n{}",
+            numbered(&data.problems)
+        ));
+    }
+    if !data.improvements.is_empty() {
+        blocks.push(format!(
+            "【下一步的改进计划】\n{}",
+            numbered(&data.improvements)
+        ));
+    }
+    blocks.join("\n\n")
+}
+
+fn build_year_text(label: &str, data: &YearSummary) -> String {
+    let mut blocks = vec![format!("{label} 年度工作总结")];
+    if !data.opening.trim().is_empty() {
+        blocks.push(data.opening.clone());
+    }
+
+    for (index, category) in data.categories.iter().enumerate() {
+        let heading = format!("{}、{}", chinese_number(index), category.title);
+        let items = category
+            .items
+            .iter()
+            .enumerate()
+            .map(|(item_index, item)| {
+                format!(
+                    "{}）{}\n{}",
+                    item_index + 1,
+                    item.subtitle,
+                    item.description
+                )
+                .trim()
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        blocks.push(if items.is_empty() {
+            heading
+        } else {
+            format!("{heading}\n\n{items}")
+        });
+    }
+
+    if !data.summary.trim().is_empty() {
+        blocks.push(format!("【总结】\n{}", data.summary));
+    }
+    blocks.join("\n\n")
 }

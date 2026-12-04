@@ -312,6 +312,11 @@ impl DesktopMonitorApp {
                             .flex_col()
                             .gap_1()
                             .when_some(self.busy_label(), |el, label| {
+                                let cancelling = self
+                                    .analyzing
+                                    .as_ref()
+                                    .map(|status| status.cancelling)
+                                    .unwrap_or(false);
                                 el.child(
                                     div()
                                         .flex()
@@ -330,7 +335,16 @@ impl DesktopMonitorApp {
                                                 .text_size(px(11.5))
                                                 .text_color(theme.text_2)
                                                 .child(label),
-                                        ),
+                                        )
+                                        .child(components::button(
+                                            "sidebar-cancel",
+                                            if cancelling { "取消中" } else { "取消" },
+                                            None,
+                                            ButtonKind::Ghost,
+                                            &theme,
+                                            cancelling,
+                                            cx.listener(|this, _, _, cx| this.cancel_analysis(cx)),
+                                        )),
                                 )
                             })
                             .child(
@@ -381,6 +395,92 @@ impl DesktopMonitorApp {
     }
 
     /// 页面右上角的主行动按钮（立即分析 / 重新分析）
+    /// 分析进度卡片：所有页面共用，正在跑分析时插在页头下面。
+    pub fn analysis_progress(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme;
+        let analyzing = self.analyzing.as_ref()?;
+        let cancelling = analyzing.cancelling;
+        let label = self.busy_label().unwrap_or_else(|| "正在分析".to_string());
+
+        let progress = self.progress.clone();
+        let step = progress
+            .as_ref()
+            .map(|item| item.step.clone())
+            .filter(|step| !step.is_empty());
+        let counts = progress
+            .as_ref()
+            .filter(|item| item.total > 0)
+            .map(|item| (item.current, item.total));
+        let ratio = counts
+            .map(|(current, total)| current as f32 / total as f32)
+            .unwrap_or(0.);
+
+        let card = components::card(&theme)
+            .p(px(14.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded(px(999.))
+                                    .bg(theme.accent),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(medium())
+                                    .text_color(theme.text)
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .when_some(counts, |el, (current, total)| {
+                                el.child(components::hint(
+                                    format!("{current} / {total}"),
+                                    &theme,
+                                ))
+                            })
+                            .child(components::button(
+                                "cancel-analysis",
+                                if cancelling { "取消中…" } else { "取消" },
+                                None,
+                                ButtonKind::Ghost,
+                                &theme,
+                                cancelling,
+                                cx.listener(|this, _, _, cx| this.cancel_analysis(cx)),
+                            )),
+                    ),
+            )
+            .when_some(step, |el, step| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_2)
+                        .child(step),
+                )
+            })
+            .when_some(counts, |el, _| el.child(components::progress_bar(ratio, &theme)));
+
+        Some(card.into_any_element())
+    }
+
     pub fn analyze_button(
         &self,
         target: &str,
@@ -453,7 +553,13 @@ impl DesktopMonitorApp {
 }
 
 impl Render for DesktopMonitorApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 系统切换深浅色时下一次重绘就跟上
+        let appearance_theme = Theme::for_appearance(window.appearance());
+        if appearance_theme.dark != self.theme.dark {
+            self.theme = appearance_theme;
+            cx.set_global(appearance_theme);
+        }
         let theme = self.theme;
 
         div()

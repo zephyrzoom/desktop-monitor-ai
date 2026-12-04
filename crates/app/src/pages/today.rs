@@ -117,14 +117,14 @@ impl DesktopMonitorApp {
         }
 
         // 分析进度
-        if let Some(progress) = self.progress.clone() {
-            if self
-                .analyzing
-                .as_ref()
-                .map(|status| status.target == self.today.date)
-                .unwrap_or(false)
-            {
-                root = root.child(self.progress_card(&progress, cx));
+        if self
+            .analyzing
+            .as_ref()
+            .map(|status| status.target == self.today.date)
+            .unwrap_or(false)
+        {
+            if let Some(card) = self.analysis_progress(cx) {
+                root = root.child(card);
             }
         }
 
@@ -194,6 +194,15 @@ impl DesktopMonitorApp {
                             .text_color(theme.text_2)
                             .child(label),
                     )
+                    // 采集失败时把原因带出来（最常见的是没给屏幕录制权限）
+                    .when_some(monitor.error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
+                    })
                     .into_any_element(),
             );
         }
@@ -354,64 +363,6 @@ impl DesktopMonitorApp {
         }
 
         card.into_any_element()
-    }
-
-    fn progress_card(
-        &self,
-        progress: &dm_core::db::AnalysisProgress,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = self.theme;
-        let ratio = if progress.total > 0 {
-            progress.current as f32 / progress.total as f32
-        } else {
-            0.
-        };
-        let cancelling = self
-            .analyzing
-            .as_ref()
-            .map(|status| status.cancelling)
-            .unwrap_or(false);
-
-        components::card(&theme)
-            .p(px(16.))
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(medium())
-                            .text_color(theme.text)
-                            .child(format!("正在分析今日工作 · {}", progress.step)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(components::hint(
-                                format!("{}/{}", progress.current, progress.total),
-                                &theme,
-                            ))
-                            .child(components::button(
-                                "cancel-analysis",
-                                if cancelling { "取消中…" } else { "终止" },
-                                None,
-                                ButtonKind::Ghost,
-                                &theme,
-                                cancelling,
-                                cx.listener(|this, _, _, cx| this.cancel_analysis(cx)),
-                            )),
-                    ),
-            )
-            .child(components::progress_bar(ratio, &theme))
-            .into_any_element()
     }
 
     fn summary_card(

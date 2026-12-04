@@ -18,6 +18,10 @@ pub struct DailyState {
     pub loading: bool,
     pub analysis: Option<DailyAnalysisResult>,
     pub analyzed_dates: Vec<String>,
+    /// 日历弹层是否展开
+    pub calendar_open: bool,
+    pub calendar_year: i32,
+    pub calendar_month: u32,
     /// 正在补算的范围标签
     pub batch_running: Option<String>,
     pub batch_message: Option<String>,
@@ -92,7 +96,16 @@ impl DesktopMonitorApp {
 
         let mut root = div().flex().flex_col().gap(px(16.)).child(header);
 
+        // 分析/补算进行中：进度面板放在最上面，滚动时也能看到
+        if let Some(card) = self.analysis_progress(cx) {
+            root = root.child(card);
+        }
+
         root = root.child(self.daily_toolbar(cx));
+
+        if self.daily.calendar_open {
+            root = root.child(self.calendar_card(cx));
+        }
 
         // 批量补算
         root = root.child(self.batch_card(cx));
@@ -179,12 +192,30 @@ impl DesktopMonitorApp {
             ))
             .child(
                 div()
+                    .id("open-calendar")
                     .min_w(px(150.))
-                    .text_center()
-                    .text_size(px(13.))
-                    .font_weight(medium())
-                    .text_color(theme.text)
-                    .child(util::format_date_label(&date)),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(theme.surface_2))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_calendar(cx)))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(medium())
+                            .text_color(theme.text)
+                            .child(util::format_date_label(&date)),
+                    )
+                    .child(icons::icon(
+                        icons::CALENDAR,
+                        13.,
+                        theme.text_3,
+                    )),
             )
             .child(components::icon_button(
                 "next-day",
@@ -218,6 +249,201 @@ impl DesktopMonitorApp {
                             .children(pills),
                     )
             })
+            .into_any_element()
+    }
+
+    fn toggle_calendar(&mut self, cx: &mut Context<Self>) {
+        self.daily.calendar_open = !self.daily.calendar_open;
+        if self.daily.calendar_open {
+            if let Some(date) = util::parse_date(&self.daily.date) {
+                self.daily.calendar_year = chrono::Datelike::year(&date);
+                self.daily.calendar_month = chrono::Datelike::month(&date);
+            }
+        }
+        cx.notify();
+    }
+
+    fn shift_calendar_month(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let mut year = self.daily.calendar_year;
+        let mut month = self.daily.calendar_month as i32 + delta;
+        while month < 1 {
+            month += 12;
+            year -= 1;
+        }
+        while month > 12 {
+            month -= 12;
+            year += 1;
+        }
+        self.daily.calendar_year = year;
+        self.daily.calendar_month = month as u32;
+        cx.notify();
+    }
+
+    /// 月历：已分析的日期打点，点击切换选中日期
+    fn calendar_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        use chrono::{Datelike, NaiveDate};
+
+        let theme = self.theme;
+        let year = self.daily.calendar_year;
+        let month = self.daily.calendar_month;
+        let today = util::local_today();
+        let selected = self.daily.date.clone();
+
+        let first = NaiveDate::from_ymd_opt(year, month, 1);
+        let Some(first) = first else {
+            return div().into_any_element();
+        };
+        let days_in_month = {
+            let next = if month == 12 {
+                NaiveDate::from_ymd_opt(year + 1, 1, 1)
+            } else {
+                NaiveDate::from_ymd_opt(year, month + 1, 1)
+            };
+            match next {
+                Some(next) => (next - first).num_days(),
+                None => 30,
+            }
+        };
+        // 周一为一周起点（中文习惯），chrono 的 weekday 从周一开始编号
+        let offset = first.weekday().num_days_from_monday() as i64;
+
+        let mut grid = div().flex().flex_col().gap_1();
+        let mut week = div().flex().flex_row().gap_1();
+        for _ in 0..offset {
+            week = week.child(div().size(px(34.)));
+        }
+        let mut column = offset;
+
+        for day in 1..=days_in_month {
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            let is_selected = date == selected;
+            let is_today = date == today;
+            let analyzed = self.daily.analyzed_dates.contains(&date);
+            let target = date.clone();
+
+            let cell = div()
+                .id(format!("cal-{date}"))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .size(px(34.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(is_selected, |el| el.bg(theme.accent))
+                .when(!is_selected, |el| {
+                    el.hover(move |style| style.bg(theme.surface_2))
+                })
+                .when(is_today && !is_selected, |el| {
+                    el.border_1().border_color(theme.accent)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.daily.calendar_open = false;
+                    this.goto_date(target.clone(), cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(if is_selected { theme.surface } else { theme.text })
+                        .child(format!("{day}")),
+                )
+                .when(analyzed, |el| {
+                    el.child(
+                        div()
+                            .size(px(4.))
+                            .rounded(px(999.))
+                            .bg(if is_selected {
+                                theme.surface
+                            } else {
+                                theme.success
+                            }),
+                    )
+                });
+
+            week = week.child(cell);
+            column += 1;
+            if column % 7 == 0 {
+                grid = grid.child(week);
+                week = div().flex().flex_row().gap_1();
+            }
+        }
+        if column % 7 != 0 {
+            while column % 7 != 0 {
+                week = week.child(div().size(px(34.)));
+                column += 1;
+            }
+            grid = grid.child(week);
+        }
+
+        let mut header = div().flex().flex_row().gap_1();
+        for label in ["一", "二", "三", "四", "五", "六", "日"] {
+            header = header.child(
+                div()
+                    .size(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .text_color(theme.text_3)
+                    .child(label),
+            );
+        }
+
+        components::card(&theme)
+            .p(px(12.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(components::icon_button(
+                                "cal-prev",
+                                icons::CHEVRON_LEFT,
+                                &theme,
+                                false,
+                                cx.listener(|this, _, _, cx| this.shift_calendar_month(-1, cx)),
+                            ))
+                            .child(
+                                div()
+                                    .min_w(px(96.))
+                                    .text_center()
+                                    .text_size(px(13.))
+                                    .font_weight(medium())
+                                    .text_color(theme.text)
+                                    .child(format!("{year} 年 {month} 月")),
+                            )
+                            .child(components::icon_button(
+                                "cal-next",
+                                icons::CHEVRON_RIGHT,
+                                &theme,
+                                false,
+                                cx.listener(|this, _, _, cx| this.shift_calendar_month(1, cx)),
+                            )),
+                    )
+                    .child(components::button(
+                        "cal-today",
+                        "今天",
+                        None,
+                        ButtonKind::Ghost,
+                        &theme,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.daily.calendar_open = false;
+                            this.goto_date(util::local_today(), cx);
+                        }),
+                    )),
+            )
+            .child(header)
+            .child(grid)
+            .child(components::hint("绿点表示该日期已有日报", &theme))
             .into_any_element()
     }
 
