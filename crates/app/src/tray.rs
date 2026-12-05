@@ -54,13 +54,19 @@ pub fn create(tx: UnboundedSender<TrayCommand>) -> Option<TrayHandle> {
     menu.append(&quit).ok()?;
 
     let icon = Icon::from_rgba(pulse_icon_rgba(), ICON_SIZE, ICON_SIZE).ok()?;
-    let tray = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("Desktop Monitor")
-        // template 模式：菜单栏按系统主题自动反色
-        .with_icon_templated(icon)
-        .build()
-        .ok()?;
+        .with_tooltip("Desktop Monitor");
+
+    // `with_icon_templated` 只在 macOS 上存在（template image 是 AppKit 的概念），
+    // 其他平台用普通图标，否则 Windows / Linux 编译不过。
+    #[cfg(target_os = "macos")]
+    // template 模式：菜单栏按系统主题自动反色
+    let builder = builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon);
+
+    let tray = builder.build().ok()?;
 
     std::thread::Builder::new()
         .name("dm-tray".into())

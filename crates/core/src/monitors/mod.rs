@@ -511,7 +511,7 @@ impl MonitorManager {
 #[cfg(test)]
 mod tests {
     use super::{delay_until_next_cleanup, within_monitoring_window};
-    use chrono::{Local, TimeZone, Timelike};
+    use chrono::{Local, TimeZone};
 
     fn local_at(hour: u32, minute: u32) -> chrono::DateTime<Local> {
         let naive = chrono::NaiveDate::from_ymd_opt(2026, 11, 24)
