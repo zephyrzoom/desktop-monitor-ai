@@ -47,6 +47,36 @@ fn request_headers(api_key: &str) -> Result<HeaderMap, String> {
     Ok(headers)
 }
 
+/// 敏感请求头的脱敏展示：保留首尾各 4 位与总长度，方便对比两版实际发出的值。
+fn mask_secret(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 8 {
+        return format!("***(len={})", chars.len());
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}...{tail}(len={})", chars.len())
+}
+
+/// 把请求头整理成一行日志：敏感值脱敏，其余原样输出，用于排查网关差异。
+fn describe_headers(headers: &HeaderMap) -> String {
+    let mut parts = Vec::new();
+    for (name, value) in headers.iter() {
+        let name = name.as_str();
+        let raw = value.to_str().unwrap_or("<非 ASCII>");
+        let shown = match name {
+            "authorization" => match raw.split_once(' ') {
+                Some((scheme, rest)) => format!("{scheme} {}", mask_secret(rest)),
+                None => mask_secret(raw),
+            },
+            "token" => mask_secret(raw),
+            _ => raw.to_string(),
+        };
+        parts.push(format!("{name}={shown}"));
+    }
+    parts.join(", ")
+}
+
 /// 对话接口地址。验证与真实分析必须走同一套拼接规则，
 /// 否则会出现「验证通过、实际分析却 404」的假阳性。
 fn chat_url(base_url: &str) -> Result<String, String> {
@@ -221,6 +251,10 @@ impl ModelCatalog {
 pub async fn list_models(api_key: &str, base_url: &str) -> Result<ModelCatalog, String> {
     let headers = request_headers(api_key)?;
     let url = models_url(base_url)?;
+    logger::info(format!(
+        "模型列表请求: GET {url} headers=[{}]",
+        describe_headers(&headers)
+    ));
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(MODELS_TIMEOUT_SECS))
@@ -448,6 +482,11 @@ pub async fn validate_model(api_key: &str, base_url: &str, model: &str) -> Model
         Ok(url) => url,
         Err(err) => return ModelValidation::failed(err, elapsed(), None),
     };
+    logger::info(format!(
+        "模型验证请求: POST {url} model={} headers=[{}]",
+        model.trim(),
+        describe_headers(&headers)
+    ));
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(VALIDATION_TIMEOUT_SECS))
         .build()
@@ -479,7 +518,11 @@ pub async fn validate_model(api_key: &str, base_url: &str, model: &str) -> Model
                 }
                 let outcome = validation_from_response(status, &text, elapsed());
                 if !outcome.ok {
-                    logger::warn(format!("模型验证失败: {}", outcome.message));
+                    logger::warn(format!(
+                        "模型验证失败: {}（HTTP {status}，响应: {}）",
+                        outcome.message,
+                        truncate(text.trim(), 300)
+                    ));
                 }
                 return outcome;
             }
@@ -519,6 +562,11 @@ where
     let config = rt.config.analysis();
     let url = chat_url(&config.base_url)?;
     let headers = request_headers(&config.api_key)?;
+    logger::info(format!(
+        "[{label}] 对话请求: POST {url} model={} headers=[{}]",
+        config.model,
+        describe_headers(&headers)
+    ));
 
     let body = json!({
         "model": config.model,
@@ -677,6 +725,16 @@ mod tests {
         assert_eq!(extract_models(r#"["o1","gpt-4o"]"#), ["gpt-4o", "o1"]);
         assert!(extract_models(r#"{"data":[]}"#).is_empty());
         assert!(extract_models("not json").is_empty());
+    }
+
+    #[test]
+    fn describe_headers_masks_sensitive_values() {
+        let headers = request_headers("723974e0-4523-4dc7-873e-41d0676d51fa").unwrap();
+        let text = describe_headers(&headers);
+        assert!(text.contains("authorization=Bearer 7239...51fa(len=36)"), "{text}");
+        assert!(text.contains("token=7239...51fa(len=36)"), "{text}");
+        assert!(text.contains("user-agent=DesktopMonitor"), "{text}");
+        assert!(!text.contains("723974e0"), "完整密钥不应出现在日志里: {text}");
     }
 
     #[test]
