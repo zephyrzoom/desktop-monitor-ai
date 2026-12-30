@@ -236,15 +236,13 @@ pub async fn analysis_list_models(
     runtime: State<'_, Arc<Runtime>>,
     api_key: Option<String>,
     base_url: Option<String>,
-    custom_headers: Option<String>,
 ) -> Result<analyzer::llm::ModelCatalog, String> {
     let saved = runtime.config.analysis();
     let key = api_key.unwrap_or(saved.api_key);
     let base = base_url.unwrap_or(saved.base_url);
-    let headers = custom_headers.unwrap_or(saved.custom_headers);
     drop(runtime);
 
-    analyzer::llm::list_models(&key, &base, &headers).await
+    analyzer::llm::list_models(&key, &base).await
 }
 
 /// 用设置页当前表单参数真实调用一次对话接口，验证所选模型是否可用。
@@ -257,16 +255,14 @@ pub async fn analysis_validate_model(
     api_key: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
-    custom_headers: Option<String>,
 ) -> Result<analyzer::llm::ModelValidation, String> {
     let saved = runtime.config.analysis();
     let key = api_key.unwrap_or(saved.api_key);
     let base = base_url.unwrap_or(saved.base_url);
     let selected_model = model.unwrap_or(saved.model);
-    let headers = custom_headers.unwrap_or(saved.custom_headers);
     drop(runtime);
 
-    Ok(analyzer::llm::validate_model(&key, &base, &selected_model, &headers).await)
+    Ok(analyzer::llm::validate_model(&key, &base, &selected_model).await)
 }
 
 fn parse_quarter(label: &str) -> Option<(i32, u32)> {

@@ -38,7 +38,7 @@
 | 前端 | React 19 + TypeScript |
 | 构建工具 | Vite 7 + Tauri CLI |
 | 数据库 | SQLite（rusqlite，bundled + WAL 模式） |
-| AI 接口 | OpenAI 兼容 API（reqwest，支持自定义 Base URL / 请求头） |
+| AI 接口 | OpenAI 兼容 API（reqwest，支持自定义 Base URL，默认附带 `token` 请求头） |
 | 活动窗口检测 | active-win-pos-rs |
 | 屏幕截图 | xcap + image |
 | 空闲检测 | user-idle |
@@ -137,7 +137,6 @@ npm run bump -- --dry-run   # 只看结果，不写文件
 | analysis.apiKey | - | OpenAI 兼容 API Key |
 | analysis.baseUrl | https://api.openai.com/v1 | API 地址，可替换为其他兼容服务 |
 | analysis.model | gpt-4o | 视觉模型名称 |
-| analysis.customHeaders | - | 自定义请求头，每行 `Key: Value` |
 | analysis.scheduleTime | 23:00 | 每日自动分析时间 |
 | analysis.taskMemoryDays | 3 | 任务记忆回溯天数 |
 | monitoring.screenshotIntervalMs | 600000 | 定时截图间隔（毫秒） |

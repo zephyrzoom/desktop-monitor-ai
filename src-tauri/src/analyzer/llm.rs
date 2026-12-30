@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -17,38 +17,16 @@ const VALIDATION_TIMEOUT_SECS: u64 = 45;
 /// 验证请求的最小输出上限，只为了确认模型能正常应答
 const VALIDATION_MAX_TOKENS: u32 = 16;
 
-/// 解析设置中填写的自定义请求头文本：每行 `Key: Value`，`#` 开头为注释。
-pub fn parse_custom_headers(raw: &str) -> Vec<(String, String)> {
-    let mut headers = Vec::new();
-    for line in raw.split('\n') {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some(index) = trimmed.find(':') else {
-            continue;
-        };
-        if index == 0 {
-            continue;
-        }
-        let key = trimmed[..index].trim();
-        let value = trimmed[index + 1..].trim();
-        if key.is_empty() {
-            continue;
-        }
-        headers.push((key.to_string(), value.to_string()));
-    }
-    headers
-}
-
-/// 构造 Bearer 鉴权 + 自定义请求头，/chat/completions 与 /models 共用。
+/// 构造请求头：`Authorization: Bearer <api_key>` + 固定的 `token: <api_key>`，
+/// /chat/completions 与 /models 共用。
 ///
 /// 默认带上 `Accept: application/json` 与 `User-Agent`：不少网关（含企业内网
 /// 代理）在缺 UA 或浏览器化偏好时直接返回 HTML 错误页甚至 400，导致真正原因
 /// 被埋在网页里；显式声明只要 JSON，能让服务端把错误也按 JSON 回。
 ///
-/// 自定义请求头在每次请求时实时读取配置，保存设置后无需重启即可生效。
-fn request_headers(api_key: &str, custom_headers: &str) -> Result<HeaderMap, String> {
+/// 部分中转 / 自建网关不认 Bearer，只认 `token` 请求头，所以两个都带上，
+/// 值统一取用户配置的 API Key。
+fn request_headers(api_key: &str) -> Result<HeaderMap, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
         return Err("未配置 API Key".to_string());
@@ -60,19 +38,12 @@ fn request_headers(api_key: &str, custom_headers: &str) -> Result<HeaderMap, Str
         HeaderValue::from_str(&format!("Bearer {api_key}"))
             .map_err(|e| format!("API Key 非法: {e}"))?,
     );
+    headers.insert(
+        "token",
+        HeaderValue::from_str(api_key).map_err(|e| format!("API Key 非法: {e}"))?,
+    );
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(USER_AGENT, HeaderValue::from_static("DesktopMonitor"));
-    for (key, value) in parse_custom_headers(custom_headers) {
-        match (
-            HeaderName::from_bytes(key.as_bytes()),
-            HeaderValue::from_str(&value),
-        ) {
-            (Ok(name), Ok(val)) => {
-                headers.insert(name, val);
-            }
-            _ => logger::warn(format!("忽略非法的自定义请求头: {key}")),
-        }
-    }
     Ok(headers)
 }
 
@@ -247,12 +218,8 @@ impl ModelCatalog {
 /// 拉取 OpenAI 兼容接口的可用模型，供设置页下拉选择。
 ///
 /// 失败时返回可直接展示给用户的中文原因；不支持该接口的服务仍可手动填写模型名。
-pub async fn list_models(
-    api_key: &str,
-    base_url: &str,
-    custom_headers: &str,
-) -> Result<ModelCatalog, String> {
-    let headers = request_headers(api_key, custom_headers)?;
+pub async fn list_models(api_key: &str, base_url: &str) -> Result<ModelCatalog, String> {
+    let headers = request_headers(api_key)?;
     let url = models_url(base_url)?;
 
     let client = reqwest::Client::builder()
@@ -466,19 +433,14 @@ fn validation_from_response(status: u16, text: &str, latency_ms: u128) -> ModelV
 ///
 /// 不重试（重试会掩盖真实错误）、不读数据库，只做一次轻量请求；
 /// 参数由设置页传入，因此不必先保存配置。
-pub async fn validate_model(
-    api_key: &str,
-    base_url: &str,
-    model: &str,
-    custom_headers: &str,
-) -> ModelValidation {
+pub async fn validate_model(api_key: &str, base_url: &str, model: &str) -> ModelValidation {
     let started = Instant::now();
     let elapsed = || started.elapsed().as_millis();
 
     if model.trim().is_empty() {
         return ModelValidation::failed("请先选择或填写模型", elapsed(), None);
     }
-    let headers = match request_headers(api_key, custom_headers) {
+    let headers = match request_headers(api_key) {
         Ok(headers) => headers,
         Err(err) => return ModelValidation::failed(err, elapsed(), None),
     };
@@ -556,7 +518,7 @@ where
 {
     let config = rt.config.analysis();
     let url = chat_url(&config.base_url)?;
-    let headers = request_headers(&config.api_key, &config.custom_headers)?;
+    let headers = request_headers(&config.api_key)?;
 
     let body = json!({
         "model": config.model,
@@ -715,14 +677,6 @@ mod tests {
         assert_eq!(extract_models(r#"["o1","gpt-4o"]"#), ["gpt-4o", "o1"]);
         assert!(extract_models(r#"{"data":[]}"#).is_empty());
         assert!(extract_models("not json").is_empty());
-    }
-
-    #[test]
-    fn custom_headers_ignore_comments_and_malformed_lines() {
-        assert_eq!(
-            parse_custom_headers("# comment\nX-Api-Version: 2024-01-01\nbroken\n: empty"),
-            [("X-Api-Version".to_string(), "2024-01-01".to_string())]
-        );
     }
 
     #[test]
@@ -917,7 +871,7 @@ mod tests {
 <p>Detail: 该接口未注册</p></body></html>",
         )]);
 
-        let catalog = list_models("test-key", &base, "").await.unwrap();
+        let catalog = list_models("test-key", &base).await.unwrap();
         assert!(!catalog.supported, "网页响应应视为不提供模型列表");
         assert!(catalog.models.is_empty());
         assert!(catalog.message.contains("手动填写"), "{}", catalog.message);
@@ -933,7 +887,7 @@ mod tests {
             r#"{"error":{"message":"Incorrect API key provided"}}"#,
         )]);
 
-        assert!(list_models("bad-key", &base, "").await.is_err());
+        assert!(list_models("bad-key", &base).await.is_err());
     }
 
     #[tokio::test]
@@ -943,7 +897,7 @@ mod tests {
             r#"{"object":"list","data":[{"id":"gpt-4o"},{"id":"gpt-4o-mini"}]}"#,
         )]);
 
-        let catalog = list_models("test-key", &base, "").await.unwrap();
+        let catalog = list_models("test-key", &base).await.unwrap();
         assert!(catalog.supported);
         assert_eq!(catalog.models, ["gpt-4o", "gpt-4o-mini"]);
     }
@@ -961,7 +915,7 @@ mod tests {
             ),
         ]);
 
-        let result = validate_model("test-key", &base, "o3-mini", "").await;
+        let result = validate_model("test-key", &base, "o3-mini").await;
         assert!(result.ok, "验证应成功: {}", result.message);
         assert_eq!(result.model.as_deref(), Some("o3-mini-2025-01-31"));
         assert_eq!(result.http_status, Some(200));
@@ -980,13 +934,16 @@ mod tests {
             r#"{"error":{"message":"Incorrect API key provided"}}"#,
         )]);
 
-        let result = validate_model("bad-key", &base, "gpt-4o", "").await;
+        let result = validate_model("bad-key", &base, "gpt-4o").await;
         assert!(!result.ok);
         assert_eq!(result.http_status, Some(401));
         assert!(result.message.contains("API Key"));
         assert!(result.message.contains("Incorrect API key provided"));
 
         let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(request.to_ascii_lowercase().contains("bearer bad-key"));
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains("bearer bad-key"));
+        // 默认附带 token 请求头，值就是配置的 API Key
+        assert!(lower.contains("\r\ntoken: bad-key"));
     }
 }

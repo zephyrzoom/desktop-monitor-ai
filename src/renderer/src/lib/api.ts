@@ -24,14 +24,12 @@ export interface AnalysisStatusPayload {
 export type ModelQuery = {
   apiKey: string
   baseUrl: string
-  customHeaders: string
 }
 
 /** 模型验证参数：在接口参数之外带上当前选择的模型 */
 export type ModelValidationQuery = {
   apiKey: string
   baseUrl: string
-  customHeaders: string
   model: string
 }
 

@@ -68,7 +68,6 @@ pub struct AnalysisConfig {
     pub api_key: String,
     pub base_url: String,
     pub model: String,
-    pub custom_headers: String,
     pub schedule_time: String,
     /// 定时分析的目标日期：`auto`（06:00 前分析前一天）/ `today`（当天）/ `previous`（前一天）
     pub schedule_date_mode: String,
@@ -88,7 +87,6 @@ impl Default for AnalysisConfig {
             api_key: String::new(),
             base_url: "https://api.openai.com/v1".to_string(),
             model: "gpt-4o".to_string(),
-            custom_headers: String::new(),
             schedule_time: "23:00".to_string(),
             schedule_date_mode: "auto".to_string(),
             auto_quarterly: true,

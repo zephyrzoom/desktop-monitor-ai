@@ -65,7 +65,6 @@ interface Config {
     apiKey: string
     baseUrl: string
     model: string
-    customHeaders: string
     scheduleTime: string
     scheduleDateMode: string
     autoQuarterly: boolean
@@ -126,7 +125,7 @@ export function Settings(): React.JSX.Element {
 
   /** 按当前表单参数拉取 /models；同一组参数不重复请求，force 用于手动刷新 */
   const fetchModels = useCallback(async (query: ModelQuery, force = false): Promise<void> => {
-    const signature = `${query.baseUrl}\n${query.apiKey}\n${query.customHeaders}`
+    const signature = `${query.baseUrl}\n${query.apiKey}`
     if (!force && lastModelQuery.current === signature) return
 
     if (!query.apiKey.trim() || !query.baseUrl.trim()) {
@@ -164,16 +163,15 @@ export function Settings(): React.JSX.Element {
 
   const modelQuery: ModelQuery = {
     apiKey: config?.analysis.apiKey ?? '',
-    baseUrl: config?.analysis.baseUrl ?? '',
-    customHeaders: config?.analysis.customHeaders ?? ''
+    baseUrl: config?.analysis.baseUrl ?? ''
   }
-  const { apiKey, baseUrl, customHeaders } = modelQuery
+  const { apiKey, baseUrl } = modelQuery
   const hasConfig = config !== null
   const currentModel = config?.analysis.model ?? ''
 
   /** 真实调用一次对话接口，验证当前表单所选的模型 */
   const runValidation = useCallback(async (query: ModelValidationQuery): Promise<void> => {
-    const key = `${query.baseUrl}\n${query.apiKey}\n${query.customHeaders}\n${query.model}`
+    const key = `${query.baseUrl}\n${query.apiKey}\n${query.model}`
     const requestId = ++validationRequestId.current
     setValidationKey(key)
     setValidating(true)
@@ -200,10 +198,10 @@ export function Settings(): React.JSX.Element {
   useEffect(() => {
     if (!hasConfig || !apiKey.trim() || !baseUrl.trim()) return
     const timer = window.setTimeout(() => {
-      void fetchModels({ apiKey, baseUrl, customHeaders })
+      void fetchModels({ apiKey, baseUrl })
     }, MODELS_FETCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [hasConfig, apiKey, baseUrl, customHeaders, fetchModels])
+  }, [hasConfig, apiKey, baseUrl, fetchModels])
 
   async function handleSave(): Promise<void> {
     if (!config) return
@@ -296,7 +294,7 @@ export function Settings(): React.JSX.Element {
 
   const useModelSelect = models.length > 0 && !manualModel
   const canValidate = Boolean(apiKey.trim() && baseUrl.trim() && currentModel.trim())
-  const currentValidationKey = `${baseUrl}\n${apiKey}\n${customHeaders}\n${currentModel}`
+  const currentValidationKey = `${baseUrl}\n${apiKey}\n${currentModel}`
   const validationIsCurrent = validationKey === currentValidationKey
   const isWaitingValidation = validating && validationIsCurrent
   const showValidation = validation !== null && validationIsCurrent
@@ -458,23 +456,6 @@ export function Settings(): React.JSX.Element {
             </div>
           </div>
 
-          <div className="field field-full">
-            <label className="field-label" htmlFor="customHeaders">
-              自定义请求头
-            </label>
-            <textarea
-              id="customHeaders"
-              className="input input-textarea"
-              value={config.analysis.customHeaders ?? ''}
-              placeholder={'X-Custom-Header: value\nX-Api-Version: 2024-01-01'}
-              onChange={(e) => updateAnalysis('customHeaders', e.target.value)}
-              rows={3}
-            />
-            <span className="field-hint">
-              部分中转/企业 API 需要额外报文头。每行一条，格式 Key: Value，以 # 开头的行忽略
-            </span>
-          </div>
-
           <div className="field field-full model-validation">
             <div className="model-validation-head">
               <div className="model-validation-copy">
@@ -492,7 +473,7 @@ export function Settings(): React.JSX.Element {
                   canValidate ? '真实调用一次对话接口' : '请先填写 API Key、Base URL 并选择模型'
                 }
                 onClick={() =>
-                  void runValidation({ apiKey, baseUrl, customHeaders, model: currentModel })
+                  void runValidation({ apiKey, baseUrl, model: currentModel })
                 }
               >
                 {isWaitingValidation ? (
