@@ -537,6 +537,23 @@ pub async fn chat(
     max_tokens: u32,
     label: &str,
 ) -> Result<String, String> {
+    chat_checked(rt, content, max_tokens, label, |_| Ok(())).await
+}
+
+/// 与 `chat` 相同，但会用 `accept` 校验模型返回的文本。
+///
+/// 请求成功但返回内容不可用（例如要求 JSON 却回了普通文字、被 max_tokens 截断）
+/// 与网络错误一样参与同一套指数退避重试，不会直接落到失败兜底。
+pub async fn chat_checked<F>(
+    rt: &Runtime,
+    content: Value,
+    max_tokens: u32,
+    label: &str,
+    mut accept: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
     let config = rt.config.analysis();
     let url = chat_url(&config.base_url)?;
     let headers = request_headers(&config.api_key, &config.custom_headers)?;
@@ -587,7 +604,12 @@ pub async fn chat(
                     last_error = format!("HTTP {} - {}", status.as_u16(), truncate(&text, 300));
                 } else {
                     match extract_content(&text) {
-                        Some(content) if !content.trim().is_empty() => return Ok(content),
+                        Some(reply) if !reply.trim().is_empty() => match accept(&reply) {
+                            Ok(()) => return Ok(reply),
+                            Err(reason) => {
+                                last_error = format!("{}: {reason}", label);
+                            }
+                        },
                         _ => {
                             last_error = format!("{}: 返回内容为空", label);
                         }

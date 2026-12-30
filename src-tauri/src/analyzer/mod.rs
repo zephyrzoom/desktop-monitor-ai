@@ -482,31 +482,58 @@ async fn update_task_memories(
     }
 }
 
+/// 把模型返回的总结文本解析成条目列表；不是非空 JSON 字符串数组时返回 `None`。
+fn parse_summary_response(text: &str) -> Option<Vec<String>> {
+    let json = extract_array(text)?;
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else {
+        return None;
+    };
+    let summary: Vec<String> = list
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => text.trim().to_string(),
+            other => other.to_string(),
+        })
+        .filter(|item| !item.is_empty())
+        .collect();
+    if summary.is_empty() {
+        None
+    } else {
+        Some(summary)
+    }
+}
+
 async fn generate_overall_summary(
     rt: &Arc<Runtime>,
     work_items: &[WorkItem],
     app_usage: &[AppUsage],
 ) -> Vec<String> {
     let prompt = prompts::build_summary_prompt(work_items, app_usage);
-    match llm::chat(rt, Value::String(prompt), 500, "generateOverallSummary").await {
+    // 总结偶发失败的原因之一是模型没按 JSON 数组返回或被截断：
+    // 把「格式不可用」也交给 llm 的重试循环，与请求失败共用 max_retries 次数。
+    // max_tokens 从 500 提到 1000，避免信息多的日子总结还没写完就被截断。
+    let result = llm::chat_checked(
+        rt,
+        Value::String(prompt),
+        1000,
+        "generateOverallSummary",
+        |text| {
+            if parse_summary_response(text).is_some() {
+                Ok(())
+            } else {
+                Err("返回内容不是有效的 JSON 总结数组".to_string())
+            }
+        },
+    )
+    .await;
+
+    match result {
         Ok(text) => {
             logger::info(format!(
                 "[DailyAnalyzer] AI 工作总结生成完成，响应长度: {} 字符",
                 text.chars().count()
             ));
-            let Some(json) = extract_array(&text) else {
-                return vec!["无法生成工作总结".to_string()];
-            };
-            match serde_json::from_str::<Value>(json) {
-                Ok(Value::Array(list)) => list
-                    .iter()
-                    .map(|item| match item {
-                        Value::String(text) => text.clone(),
-                        other => other.to_string(),
-                    })
-                    .collect(),
-                _ => vec!["无法生成工作总结".to_string()],
-            }
+            parse_summary_response(&text).unwrap_or_else(|| vec!["无法生成工作总结".to_string()])
         }
         Err(err) if is_cancelled_error(&err) => Vec::new(),
         Err(err) => {
@@ -1269,6 +1296,26 @@ mod tests {
         // previous：晚间触发也分析前一天
         assert_eq!(target_of(2026, 11, 3, 23, "previous"), "2026-11-02");
         assert_eq!(target_of(2026, 3, 1, 1, "previous"), "2026-02-28");
+    }
+
+    #[test]
+    fn summary_response_parser_accepts_json_array_variants() {
+        // 纯 JSON 数组
+        assert_eq!(
+            parse_summary_response(r#"["完成了登录模块", "参加了评审会"]"#),
+            Some(vec!["完成了登录模块".to_string(), "参加了评审会".to_string()])
+        );
+        // 带 Markdown 代码块或前后说明文字时也能截出数组
+        let wrapped = "以下是总结：\n```json\n[\"处理了 3 个线上问题\"]\n```";
+        assert_eq!(
+            parse_summary_response(wrapped),
+            Some(vec!["处理了 3 个线上问题".to_string()])
+        );
+        // 非 JSON、被截断（缺少闭合 ]）、空数组都视为无效，以便触发重试
+        assert_eq!(parse_summary_response("今天的总结是完成了登录模块"), None);
+        assert_eq!(parse_summary_response(r#"["完成了登录模块""#), None);
+        assert_eq!(parse_summary_response("[]"), None);
+        assert_eq!(parse_summary_response("[\"\"]"), None);
     }
 
     #[test]
