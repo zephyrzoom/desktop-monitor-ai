@@ -36,7 +36,7 @@ pub fn capture(rt: &Runtime, trigger: &str) -> Option<i64> {
     let image = match monitor.capture_image() {
         Ok(img) => img,
         Err(err) => {
-            logger::warn(format!("截图失败：{err}"));
+            logger::warn(capture_failure_message(&err.to_string()));
             return None;
         }
     };
@@ -79,6 +79,23 @@ pub fn capture(rt: &Runtime, trigger: &str) -> Option<i64> {
             logger::error(format!("写入截图记录失败：{err}"));
             None
         }
+    }
+}
+
+/// 截图失败时给出可读原因。
+///
+/// Windows 下锁屏、显示器休眠或远程桌面断开后，桌面的 GDI 句柄会失效，
+/// xcap 的 BitBlt 只抛出原始 `句柄无效 (0x80070006)`；这类是环境状态导致的
+/// 暂时失败，下一次恢复后会自动继续，把原因说明白免得被当成程序故障。
+fn capture_failure_message(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("0x80070006")
+        || lower.contains("invalid handle")
+        || err.contains("句柄无效")
+    {
+        format!("截图失败：屏幕可能已锁定、休眠或远程桌面已断开（{err}）")
+    } else {
+        format!("截图失败：{err}")
     }
 }
 
@@ -277,8 +294,18 @@ pub fn cleanup(rt: &Runtime) -> CleanupReport {
 
 #[cfg(test)]
 mod tests {
-    use super::window_center;
+    use super::{capture_failure_message, window_center};
     use active_win_pos_rs::WindowPosition;
+
+    #[test]
+    fn invalid_handle_failure_gets_a_lock_screen_hint() {
+        let msg = capture_failure_message("句柄无效。 (0x80070006)");
+        assert!(msg.contains("屏幕可能已锁定"), "{msg}");
+        assert!(msg.contains("0x80070006"), "{msg}");
+        // 其他错误保持原样，不要误导成锁屏
+        let other = capture_failure_message("Get RGBA data failed");
+        assert_eq!(other, "截图失败：Get RGBA data failed");
+    }
 
     #[test]
     fn date_dir_only_matches_archived_date_folders() {

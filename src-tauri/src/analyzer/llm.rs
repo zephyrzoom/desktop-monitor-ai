@@ -272,16 +272,24 @@ pub async fn list_models(
     if !status.is_success() {
         let code = status.as_u16();
         let html = looks_like_html(&text);
-        // 日志里留一份更完整的现场，方便排查到底哪一步被网关拦下
-        logger::warn(format!(
-            "获取模型列表失败（HTTP {code} GET {url}）: {}",
-            truncate(&error_detail(&text, 800), 800)
-        ));
+        let unsupported = html || code == 404 || code == 405;
+        let detail = truncate(&error_detail(&text, 800), 800);
+        // 日志里留一份更完整的现场，方便排查到底哪一步被网关拦下。
+        // 服务端没实现 /models 属于预期内的降级，记 INFO，不要看起来像报错。
+        if unsupported {
+            logger::info(format!(
+                "模型列表接口不可用（HTTP {code} GET {url}），按服务不支持处理，可手动填写模型名: {detail}"
+            ));
+        } else {
+            logger::warn(format!(
+                "获取模型列表失败（HTTP {code} GET {url}）: {detail}"
+            ));
+        }
         return match code {
             401 | 403 => Err("API Key 无效或无权访问模型列表".to_string()),
             429 => Err("请求过于频繁，请稍后再试".to_string()),
             // 返回网页（网关错误页/请求详情页）或明确没有该路由：服务端没实现 /models
-            _ if html || code == 404 || code == 405 => Ok(ModelCatalog::unsupported(format!(
+            _ if unsupported => Ok(ModelCatalog::unsupported(format!(
                 "该服务没有提供模型列表接口（GET {url} 返回 HTTP {code}），可直接手动填写模型名"
             ))),
             _ => Err(format!(
@@ -295,8 +303,8 @@ pub async fn list_models(
     if models.is_empty() {
         // 200 也可能是网页（例如网关登录页），此时不能只说「没返回模型」
         if looks_like_html(&text) {
-            logger::warn(format!(
-                "模型列表返回网页: {}",
+            logger::info(format!(
+                "模型列表接口返回网页（GET {url}），按服务不支持处理: {}",
                 truncate(&html_to_text(&text), 800)
             ));
             return Ok(ModelCatalog::unsupported(format!(
@@ -379,6 +387,17 @@ fn api_error_message(text: &str) -> Option<String> {
 fn network_error(err: &reqwest::Error) -> String {
     if err.is_timeout() {
         "请求超时，服务在限定时间内没有响应".to_string()
+    } else if err.is_connect() {
+        "无法连接接口地址，检查 Base URL 与网络".to_string()
+    } else {
+        format!("请求失败: {err}")
+    }
+}
+
+/// 给分析请求（`llm::chat`）的传输层错误补上可判定的原因与超时时间。
+fn transport_error(err: &reqwest::Error, timeout_secs: u64) -> String {
+    if err.is_timeout() {
+        format!("请求超时（{timeout_secs} 秒内服务未响应）")
     } else if err.is_connect() {
         "无法连接接口地址，检查 Base URL 与网络".to_string()
     } else {
@@ -576,7 +595,9 @@ pub async fn chat(
                 }
             }
             Err(err) => {
-                last_error = format!("{}: {err}", label);
+                // 只打 err 只会得到 "error sending request for url (...)"，
+                // 看不出到底是超时还是连不上；统一翻译成人能看懂的原因
+                last_error = transport_error(&err, REQUEST_TIMEOUT_SECS);
             }
         }
 
